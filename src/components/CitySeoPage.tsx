@@ -1,11 +1,10 @@
 import React from 'react';
-import { Calendar, Navigation, Zap, ArrowLeft } from 'lucide-react';
+import { Calendar, Zap, ArrowLeft } from 'lucide-react';
 
 interface CitySeoPageProps {
-  cityKey: 'surabaya' | 'sidoarjo' | 'taxi';
+  cityKey: 'surabaya' | 'sidoarjo';
   onBackHome: () => void;
   onOpenRental: (city?: string) => void;
-  onOpenTaxi: (city?: string) => void;
 }
 
 const CITY_SEO_DATA = {
@@ -54,37 +53,13 @@ const CITY_SEO_DATA = {
     ],
     pricingSummary: 'Pilihan fleksibel 3 jam, 5 jam, 8 jam, dan 12 jam dengan garansi mobil terawat dan wangi.',
     vehicleList: ['VinFast VF e34 (Spacious SUV)']
-  },
-  taxi: {
-    title: 'Taksi Mobil Listrik Jawa Timur — Tarif Pasti Rp7.000 / km',
-    metaTitle: 'Surabaya EV Rent - Taksi Mobil Listrik Jatim | Rp7.000/km',
-    description:
-      'Layanan taksi listrik modern Surabaya EV Rent (Powered by Smart Journey). Perjalanan point-to-point dengan tarif flat Rp7.000 per kilometer. Nyaman, dingin, dan bebas bau asap.',
-    badge: 'Layanan Taksi Listrik Masa Depan',
-    highlights: [
-      {
-        title: 'Tarif Transparan Berbasis Jarak Nyata',
-        desc: 'Biaya dihitung tepat berdasarkan jarak kilometer via rute OpenStreetMap tanpa biaya lonjakan tersembunyi.'
-      },
-      {
-        title: 'Driver Beretika & Berseragam Resmi',
-        desc: 'Standar hospitality tinggi menjamin ketenangan dan kenyamanan perjalanan Anda mulai dari penjemputan hingga titik tujuan.'
-      },
-      {
-        title: 'Pembayaran Digital Instan QRIS & VA',
-        desc: 'Bayar ongkos taksi dengan mudah melalui gateway ArtoPay tanpa perlu menyiapkan uang tunai pas.'
-      }
-    ],
-    pricingSummary: 'Tarif dasar Rp7.000/km dengan ketentuan tarif minimum hanya Rp25.000.',
-    vehicleList: ['VinFast VF e34']
   }
 };
 
 export const CitySeoPage: React.FC<CitySeoPageProps> = ({
   cityKey,
   onBackHome,
-  onOpenRental,
-  onOpenTaxi
+  onOpenRental
 }) => {
   const content = CITY_SEO_DATA[cityKey];
 
@@ -115,18 +90,11 @@ export const CitySeoPage: React.FC<CitySeoPageProps> = ({
 
           <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 pt-2">
             <button
-              onClick={() => onOpenRental(cityKey !== 'taxi' ? (cityKey.charAt(0).toUpperCase() + cityKey.slice(1)) : 'Surabaya')}
+              onClick={() => onOpenRental(cityKey.charAt(0).toUpperCase() + cityKey.slice(1))}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3.5 text-xs sm:text-sm font-bold text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs transition-colors cursor-pointer min-h-[48px]"
             >
               <Calendar className="w-4 h-4 text-brand-lime shrink-0" />
               <span>Pesan Rental Mobil ({cityKey.toUpperCase()})</span>
-            </button>
-            <button
-              onClick={() => onOpenTaxi(cityKey !== 'taxi' ? (cityKey.charAt(0).toUpperCase() + cityKey.slice(1)) : 'Surabaya')}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3.5 text-xs sm:text-sm font-bold text-brand-primary bg-white hover:bg-brand-mint border border-slate-300 rounded-xl transition-colors cursor-pointer min-h-[48px]"
-            >
-              <Navigation className="w-4 h-4 text-brand-teal shrink-0" />
-              <span>Pesan Taksi Listrik</span>
             </button>
           </div>
         </div>

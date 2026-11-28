@@ -48,33 +48,6 @@ export const api = {
     return json.data;
   },
 
-  async createTaxiBooking(payload: {
-    city: string;
-    pickupAddress: string;
-    dropoffAddress: string;
-    pickupCoords?: { lat: number; lng: number };
-    dropoffCoords?: { lat: number; lng: number };
-    distanceKm: number;
-    bookingDate?: string;
-    bookingTime?: string;
-    customerName: string;
-    customerPhone: string;
-    passengerCount?: number;
-    notes?: string;
-    uniqueCode?: number;
-  }) {
-    const res = await fetch('/api/bookings/taxi', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      throw new Error(json.message || 'Gagal memesan taksi');
-    }
-    return json.data;
-  },
-
   async getPaymentDetails(bookingNumber: string) {
     const res = await fetch(`/api/payment/${bookingNumber}`);
     const json = await res.json();
@@ -323,6 +296,55 @@ export const api = {
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.message);
+    return json;
+  },
+
+  // Customer Reviews & Admin Moderation APIs
+  async getPublishedReviews() {
+    const res = await fetch('/api/reviews');
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || 'Gagal memuat ulasan');
+    return json.data;
+  },
+
+  async submitReview(payload: { customerName: string; location: string; rating: number; comment: string }) {
+    const res = await fetch('/api/reviews', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || 'Gagal mengirim ulasan');
+    return json;
+  },
+
+  async getAdminReviews(adminPin: string) {
+    const res = await fetch('/api/admin/reviews', {
+      headers: { 'x-admin-key': adminPin },
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || 'Gagal memuat daftar ulasan');
+    return json.data;
+  },
+
+  async publishAdminReview(adminPin: string, id: string, status: 'published' | 'pending' = 'published') {
+    const res = await fetch(`/api/admin/reviews/${id}/publish`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'x-admin-key': adminPin },
+      body: JSON.stringify({ status }),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || 'Gagal memperbarui status ulasan');
+    return json;
+  },
+
+  async deleteAdminReview(adminPin: string, id: string) {
+    const res = await fetch(`/api/admin/reviews/${id}`, {
+      method: 'DELETE',
+      headers: { 'x-admin-key': adminPin },
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.message || 'Gagal menghapus ulasan');
     return json;
   },
 };

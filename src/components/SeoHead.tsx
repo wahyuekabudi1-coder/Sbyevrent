@@ -11,7 +11,7 @@ interface SeoHeadProps {
   canonicalPath: string;
   keywords?: string;
   breadcrumbs?: BreadcrumbItem[];
-  serviceType?: 'rental' | 'taxi' | 'general';
+  serviceType?: 'rental' | 'general';
   city?: string;
 }
 
@@ -92,7 +92,7 @@ export const SeoHead: React.FC<SeoHeadProps> = ({
           'logo': defaultImage,
           'image': defaultImage,
           'description': description,
-          'telephone': '+6282233697979',
+          'telephone': '+6285212347289',
           'areaServed': [
             { '@type': 'City', 'name': 'Surabaya' },
             { '@type': 'City', 'name': 'Sidoarjo' },
@@ -147,24 +147,6 @@ export const SeoHead: React.FC<SeoHeadProps> = ({
           'lowPrice': '290000',
           'highPrice': '1100000',
           'priceCurrency': 'IDR'
-        }
-      });
-    } else if (serviceType === 'taxi') {
-      structuredData['@graph'].push({
-        '@type': 'Service',
-        '@id': `${canonicalUrl}#service`,
-        'name': 'Taksi Mobil Listrik Surabaya',
-        'serviceType': 'Taksi Mobil Listrik Point-to-Point',
-        'provider': {
-          '@id': `${siteOrigin}/#organization`
-        },
-        'areaServed': 'Surabaya dan Sekitarnya',
-        'description': description,
-        'offers': {
-          '@type': 'Offer',
-          'price': '7000',
-          'priceCurrency': 'IDR',
-          'description': 'Tarif dasar Rp7.000 per kilometer (minimum pemesanan Rp25.000)'
         }
       });
     }

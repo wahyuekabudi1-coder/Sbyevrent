@@ -4,9 +4,10 @@ import { Hero } from './components/Hero';
 import { WhyChooseUs } from './components/WhyChooseUs';
 import { VehicleFleet } from './components/VehicleFleet';
 import { ServicesAndPackages } from './components/ServicesAndPackages';
+import { CustomerReviews } from './components/CustomerReviews';
 import { Footer } from './components/Footer';
+import { CustomerServiceWidget } from './components/CustomerServiceWidget';
 import { RentalBookingPage } from './pages/RentalBookingPage';
-import { TaxiBookingPage } from './pages/TaxiBookingPage';
 import { PaymentModal } from './components/PaymentModal';
 import { BookingTrackerModal } from './components/BookingTrackerModal';
 import { CitySeoPage } from './components/CitySeoPage';
@@ -29,6 +30,9 @@ export default function App() {
   // Payment Gateway Modal
   const [paymentBookingNumber, setPaymentBookingNumber] = useState<string | null>(null);
 
+  // Customer Service Widget (Ana)
+  const [isCsOpen, setIsCsOpen] = useState(false);
+
   // Sync route from URL path or hash
   useEffect(() => {
     const checkPath = () => {
@@ -45,8 +49,6 @@ export default function App() {
         setCurrentPage('seo-surabaya');
       } else if (path === '/rental-mobil-listrik-sidoarjo') {
         setCurrentPage('seo-sidoarjo');
-      } else if (path === '/taksi-listrik') {
-        setCurrentPage('seo-taxi');
       } else if (path.startsWith('/payment/')) {
         const bNum = path.replace('/payment/', '');
         if (bNum) setPaymentBookingNumber(bNum);
@@ -72,10 +74,8 @@ export default function App() {
     if (page === 'admin') targetPath = '/admin';
     else if (page === 'driver') targetPath = '/driver';
     else if (page === 'rental-booking' || page === 'rental') targetPath = '/pesan-rental';
-    else if (page === 'taxi-booking' || page === 'taxi') targetPath = '/taksi-listrik';
     else if (page === 'seo-surabaya') targetPath = '/rental-mobil-listrik-surabaya';
     else if (page === 'seo-sidoarjo') targetPath = '/rental-mobil-listrik-sidoarjo';
-    else if (page === 'seo-taxi') targetPath = '/taksi-listrik';
     try {
       window.history.pushState(null, '', targetPath);
     } catch {
@@ -88,11 +88,6 @@ export default function App() {
   const handleOpenRental = (prefill?: { model?: string; hours?: number; city?: string }) => {
     setRentalPrefill(prefill);
     handleNavigatePage('rental-booking');
-  };
-
-  // Handler ke Halaman Fix Taksi Booking (Bukan Modal/Jendela Mengambang)
-  const handleOpenTaxi = () => {
-    handleNavigatePage('taxi-booking');
   };
 
   const handleOpenTrackerWithCode = (code: string) => {
@@ -142,31 +137,11 @@ export default function App() {
           initialCode={trackerCode}
           onClose={() => setIsTrackerOpen(false)}
         />
-      </div>
-    );
-  }
 
-  // Render Dedicated Fixed Taxi Booking Page (Bukan Jendela Mengambang)
-  if (currentPage === 'taxi-booking' || currentPage === 'taxi') {
-    return (
-      <div className="min-h-screen flex flex-col bg-slate-50 font-sans text-slate-900">
-        <TaxiBookingPage
-          onBackHome={() => handleNavigatePage('home')}
-          onOpenPaymentModal={(bNum) => setPaymentBookingNumber(bNum)}
-          onOpenTracker={handleOpenTrackerWithCode}
-        />
-
-        <PaymentModal
-          isOpen={Boolean(paymentBookingNumber)}
-          bookingNumber={paymentBookingNumber}
-          onClose={() => setPaymentBookingNumber(null)}
-          onPaymentSuccess={handlePaymentSuccess}
-        />
-
-        <BookingTrackerModal
-          isOpen={isTrackerOpen}
-          initialCode={trackerCode}
-          onClose={() => setIsTrackerOpen(false)}
+        <CustomerServiceWidget
+          isOpen={isCsOpen}
+          onToggle={() => setIsCsOpen((prev) => !prev)}
+          onClose={() => setIsCsOpen(false)}
         />
       </div>
     );
@@ -174,14 +149,14 @@ export default function App() {
 
   // Render SEO City Pages
   if (currentPage.startsWith('seo-')) {
-    const cityKey = currentPage.replace('seo-', '') as 'surabaya' | 'sidoarjo' | 'taxi';
+    const rawKey = currentPage.replace('seo-', '');
+    const cityKey: 'surabaya' | 'sidoarjo' = rawKey === 'sidoarjo' ? 'sidoarjo' : 'surabaya';
     return (
       <div className="min-h-screen flex flex-col bg-slate-50">
         <Navbar
           currentPage={currentPage}
           onNavigatePage={handleNavigatePage}
           onOpenRental={() => handleOpenRental()}
-          onOpenTaxi={handleOpenTaxi}
           onOpenTracker={() => setIsTrackerOpen(true)}
         />
         <main className="flex-1">
@@ -189,13 +164,12 @@ export default function App() {
             cityKey={cityKey}
             onBackHome={() => handleNavigatePage('home')}
             onOpenRental={city => handleOpenRental({ city })}
-            onOpenTaxi={city => handleOpenTaxi()}
           />
         </main>
         <Footer
           onNavigatePage={handleNavigatePage}
           onOpenRental={() => handleOpenRental()}
-          onOpenTaxi={handleOpenTaxi}
+          onOpenCs={() => setIsCsOpen(true)}
         />
 
         <PaymentModal
@@ -208,6 +182,12 @@ export default function App() {
           isOpen={isTrackerOpen}
           initialCode={trackerCode}
           onClose={() => setIsTrackerOpen(false)}
+        />
+
+        <CustomerServiceWidget
+          isOpen={isCsOpen}
+          onToggle={() => setIsCsOpen((prev) => !prev)}
+          onClose={() => setIsCsOpen(false)}
         />
       </div>
     );
@@ -222,7 +202,6 @@ export default function App() {
         currentPage={currentPage}
         onNavigatePage={handleNavigatePage}
         onOpenRental={() => handleOpenRental()}
-        onOpenTaxi={handleOpenTaxi}
         onOpenTracker={() => setIsTrackerOpen(true)}
       />
 
@@ -230,7 +209,7 @@ export default function App() {
         {/* SECTION 2 — HERO */}
         <Hero
           onOpenRental={() => handleOpenRental()}
-          onOpenTaxi={handleOpenTaxi}
+          onOpenCs={() => setIsCsOpen(true)}
         />
 
         {/* SECTION 3 — WHY CHOOSE US */}
@@ -245,15 +224,17 @@ export default function App() {
         <ServicesAndPackages
           pricingList={pricingList}
           onOpenRental={prefill => handleOpenRental(prefill)}
-          onOpenTaxi={handleOpenTaxi}
         />
+
+        {/* SECTION 7 — ULASAN PELANGGAN (DI ATAS FOOTER) */}
+        <CustomerReviews />
       </main>
 
       {/* SECTION 13 — FOOTER DAN IDENTITAS PERUSAHAAN */}
       <Footer
         onNavigatePage={handleNavigatePage}
         onOpenRental={() => handleOpenRental()}
-        onOpenTaxi={handleOpenTaxi}
+        onOpenCs={() => setIsCsOpen(true)}
       />
 
       {/* PAYMENT & TRACKER MODALS */}
@@ -268,6 +249,12 @@ export default function App() {
         isOpen={isTrackerOpen}
         initialCode={trackerCode}
         onClose={() => setIsTrackerOpen(false)}
+      />
+
+      <CustomerServiceWidget
+        isOpen={isCsOpen}
+        onToggle={() => setIsCsOpen((prev) => !prev)}
+        onClose={() => setIsCsOpen(false)}
       />
 
     </div>

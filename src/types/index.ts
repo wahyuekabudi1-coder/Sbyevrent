@@ -2,8 +2,6 @@ export interface SystemSettings {
   company_name: string;
   brand_power: string;
   whatsapp_cs: string;
-  taxi_base_fare_per_km: string;
-  taxi_min_fare: string;
   admin_pin: string;
   lock_timeout_minutes: string;
   qris_image_url?: string;
@@ -51,7 +49,7 @@ export interface Driver {
 export interface Booking {
   id: string;
   booking_number: string;
-  service_type: 'rental' | 'taxi';
+  service_type: 'rental';
   city: string;
   booking_date: string;
   booking_time: string;
@@ -86,4 +84,14 @@ export interface AvailabilitySummary {
   city: string;
   date: string;
   inventory: Record<string, { total: number; booked: number; available: number }>;
+}
+
+export interface CustomerReview {
+  id: string;
+  customer_name: string;
+  location: string;
+  rating: number;
+  comment: string;
+  status: 'pending' | 'published';
+  created_at: string;
 }

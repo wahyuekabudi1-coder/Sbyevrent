@@ -78,12 +78,12 @@ export function initDatabase() {
       UNIQUE(vehicle_model, city, duration_hours)
     );
 
-    -- Tabel Booking Rental & Taksi
+    -- Tabel Booking Rental
     -- Aturan bisnis: 1 kendaraan rental hanya menerima 1 booking per tanggal (kecuali cancelled / expired)
     CREATE TABLE IF NOT EXISTS bookings (
       id TEXT PRIMARY KEY,
       booking_number TEXT UNIQUE NOT NULL,
-      service_type TEXT NOT NULL, -- 'rental' | 'taxi'
+      service_type TEXT NOT NULL, -- 'rental'
       city TEXT NOT NULL,
       booking_date TEXT NOT NULL, -- YYYY-MM-DD
       booking_time TEXT, -- HH:MM
@@ -94,7 +94,7 @@ export function initDatabase() {
       km_limit INTEGER,
       assigned_vehicle_id TEXT,
       
-      -- Spesifik Taksi
+      -- Alamat & Lokasi Penjemputan
       pickup_address TEXT NOT NULL,
       dropoff_address TEXT NOT NULL,
       pickup_lat REAL,
@@ -102,7 +102,6 @@ export function initDatabase() {
       dropoff_lat REAL,
       dropoff_lng REAL,
       distance_km REAL,
-      taxi_rate_per_km INTEGER DEFAULT 7000,
       
       -- Data Pelanggan
       customer_name TEXT NOT NULL,
@@ -151,6 +150,17 @@ export function initDatabase() {
       actor TEXT NOT NULL,
       action TEXT NOT NULL,
       details TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Tabel Ulasan Pelanggan (Moderasi Admin: 'pending' | 'published')
+    CREATE TABLE IF NOT EXISTS reviews (
+      id TEXT PRIMARY KEY,
+      customer_name TEXT NOT NULL,
+      location TEXT NOT NULL DEFAULT 'Surabaya',
+      rating INTEGER NOT NULL DEFAULT 5,
+      comment TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
   `);
@@ -210,8 +220,6 @@ function seedInitialData() {
     insertSetting.run('company_name', 'PT SAWAH JAYA TRANS');
     insertSetting.run('brand_power', 'Smart Journey');
     insertSetting.run('whatsapp_cs', '081234567890');
-    insertSetting.run('taxi_base_fare_per_km', '7000');
-    insertSetting.run('taxi_min_fare', '25000');
     insertSetting.run('admin_pin', 'admin2026');
     insertSetting.run('lock_timeout_minutes', '15');
   }
@@ -294,6 +302,191 @@ function seedInitialData() {
     }
   } else {
     db.prepare(`DELETE FROM rental_pricing WHERE vehicle_model = 'VinFast VF 5'`).run();
+  }
+
+  // 5. Cek & Isi 24 Ulasan Pelanggan Alami untuk Surabaya EV Rent (3 layar x 8 ulasan)
+  const reviewsCount = (db.prepare('SELECT count(*) as count FROM reviews').get() as { count: number }).count;
+  if (reviewsCount === 0) {
+    const insertReview = db.prepare(`
+      INSERT INTO reviews (id, customer_name, location, rating, comment, status, created_at)
+      VALUES (?, ?, ?, ?, ?, 'published', ?)
+    `);
+
+    const initialReviews = [
+      {
+        name: 'Hendra Wijaya',
+        location: 'Surabaya Pusat',
+        rating: 5,
+        comment: 'Pertama kali nyoba naik mobil listrik VinFast lewat Surabaya EV Rent. Kabinnya beneran senyap, AC dingin banget meski Surabaya lagi panas terik. Driver datang 15 menit lebih awal.',
+        date: '2026-10-12 09:15:00'
+      },
+      {
+        name: 'Siti Rahmawati',
+        location: 'Sidoarjo',
+        rating: 5,
+        comment: 'Sewa paket 8 jam buat acara keluarga di Sidoarjo dan lanjut makan malam di Surabaya Barat. Mobil bersih, wangi, dan drivernya sabar banget bawa orang tua saya.',
+        date: '2026-10-14 14:20:00'
+      },
+      {
+        name: 'Bambang Kusuma',
+        location: 'Surabaya Barat',
+        rating: 5,
+        comment: 'Buat kebutuhan meeting klien dari luar kota sangat layak. Tidak ada getaran mesin sama sekali, jadi bisa lanjut kerja pakai laptop di kursi belakang dengan nyaman.',
+        date: '2026-10-16 11:05:00'
+      },
+      {
+        name: 'Dian Pertiwi',
+        location: 'Rungkut, Surabaya',
+        rating: 5,
+        comment: 'Proses pesan H-1 gampang dan admin responsif banget di WhatsApp. Harga paket 5 jam sudah termasuk driver dan listrik, jadi tidak pusing mikir isi bensin.',
+        date: '2026-10-18 16:40:00'
+      },
+      {
+        name: 'Arif Nugroho',
+        location: 'Waru, Sidoarjo',
+        rating: 5,
+        comment: 'Jemput tamu perusahaan di sekitar Juanda lanjut keliling kawasan industri Berbek. Pak Joko drivernya hafal jalan tikus jadi bebas macet. Recommended!',
+        date: '2026-10-20 08:30:00'
+      },
+      {
+        name: 'Mega Wulandari',
+        location: 'Surabaya Timur',
+        rating: 5,
+        comment: 'Anak saya biasanya gampang mabuk darat kalau naik mobil bensin, tapi kemarin pakai VinFast VF e34 dari Surabaya EV Rent aman banget sampai selesai. Kabinnya luas dan empuk.',
+        date: '2026-10-22 13:10:00'
+      },
+      {
+        name: 'Rizky Pratama',
+        location: 'Gubeng, Surabaya',
+        rating: 4,
+        comment: 'Pelayanan sangat memuaskan, unit terawat dan baterai selalu siap penuh. Cuma memang harus pesan minimal H-1, kemarin hampir kehabisan slot akhir pekan.',
+        date: '2026-10-24 17:55:00'
+      },
+      {
+        name: 'Lestari Handayani',
+        location: 'Buduran, Sidoarjo',
+        rating: 5,
+        comment: 'Ambil paket 12 jam untuk kunjungan kerja beberapa titik di Sidoarjo dan Gresik pinggir Surabaya. Driver rapi, sopan, dan tidak pernah mengeluh walaupun jadwal padat.',
+        date: '2026-10-26 19:00:00'
+      },
+      {
+        name: 'Fajar Santoso',
+        location: 'Darmo, Surabaya',
+        rating: 5,
+        comment: 'Suka sekali dengan transparansi tarifnya. Dari awal pesan di website sudah jelas batas km dan durasinya, pembayaran pakai QRIS juga langsung diproses cepat oleh admin.',
+        date: '2026-10-28 10:25:00'
+      },
+      {
+        name: 'Nadia Kartika',
+        location: 'Pakuwon, Surabaya',
+        rating: 5,
+        comment: 'Dipakai buat antar jemput acara wisuda di kampus. Mobilnya kelihatan modern dan elegan pas foto-foto. Drivernya juga ramah banget bantu bawain barang.',
+        date: '2026-10-30 15:12:00'
+      },
+      {
+        name: 'Agus Setiawan',
+        location: 'Gedangan, Sidoarjo',
+        rating: 5,
+        comment: 'Baru tahu ternyata rental mobil listrik di Surabaya sudah senyaman ini. Tarikan halus, tidak berisik, dan pas macet di Ahmad Yani tetap adem pol.',
+        date: '2026-11-01 12:45:00'
+      },
+      {
+        name: 'Yuni Astuti',
+        location: 'Tunjungan, Surabaya',
+        rating: 5,
+        comment: 'Sudah dua kali sewa di Surabaya EV Rent setiap ada dinas dari Jakarta. Tidak pernah kecewa, unit selalu datang tepat waktu di lobi hotel.',
+        date: '2026-11-03 09:50:00'
+      },
+      {
+        name: 'Dedy Kurniawan',
+        location: 'Surabaya Selatan',
+        rating: 5,
+        comment: 'Paket 3 jam pas banget buat saya yang cuma perlu ke 2 lokasi meeting penting di tengah kota. Lebih hemat dan tenang dibanding pesan kendaraan mendadak.',
+        date: '2026-11-05 14:15:00'
+      },
+      {
+        name: 'Putri Anggraini',
+        location: 'Sidoarjo Kota',
+        rating: 5,
+        comment: 'Interior mobilnya bersih banget, jok nyaman, dan tidak ada bau asap rokok sama sekali. Cocok sekali untuk perjalanan bareng ibu dan balita.',
+        date: '2026-11-07 11:30:00'
+      },
+      {
+        name: 'Taufik Hidayat',
+        location: 'Manyar, Surabaya',
+        rating: 4,
+        comment: 'Pengalaman pertama coba mobil listrik cukup berkesan. Driver mengemudi dengan tenang dan tidak ugal-ugalan. Semoga armadanya makin bertambah banyak.',
+        date: '2026-11-09 16:05:00'
+      },
+      {
+        name: 'Ratna Dewi',
+        location: 'Citraland, Surabaya',
+        rating: 5,
+        comment: 'Booking online lancar, nomor booking bisa langsung dicek statusnya dan dikasih info plat nomor serta kontak driver. Rasanya aman dan profesional.',
+        date: '2026-11-11 18:20:00'
+      },
+      {
+        name: 'Eko Prasetyo',
+        location: 'Taman, Sidoarjo',
+        rating: 5,
+        comment: 'Kemarin sewa untuk audit beberapa gudang di Sidoarjo. Enak banget, tidak keluar biaya bensin tambahan dan mobilnya lega buat bawa perlengkapan kerja.',
+        date: '2026-11-13 08:45:00'
+      },
+      {
+        name: 'Winda Permatasari',
+        location: 'Kertajaya, Surabaya',
+        rating: 5,
+        comment: 'Senang bisa ikut dukung kendaraan ramah lingkungan di Surabaya. Mobil VinFast VF e34 ternyata kabin belakangnya lega banget buat 3 orang dewasa.',
+        date: '2026-11-15 13:40:00'
+      },
+      {
+        name: 'Gunawan Saputra',
+        location: 'HR Muhammad, Surabaya',
+        rating: 5,
+        comment: 'Layanan kelas eksekutif dengan harga yang masih sangat masuk akal. Tamu bisnis saya dari Singapura kemarin ikut memuji kenyamanan mobil listriknya.',
+        date: '2026-11-17 10:15:00'
+      },
+      {
+        name: 'Fitria Ningsih',
+        location: 'Candi, Sidoarjo',
+        rating: 5,
+        comment: 'Drivernya tepat waktu, sopan, dan komunikatif dari H-1 malam sudah konfirmasi titik jemput. Perjalanan silaturahmi keliling Sidoarjo jadi santai sekali.',
+        date: '2026-11-19 15:30:00'
+      },
+      {
+        name: 'Bagus Mahendra',
+        location: 'Wiyung, Surabaya',
+        rating: 5,
+        comment: 'Penasaran ingin merasakan mobil listrik sebelum beli sendiri, akhirnya coba sewa paket 5 jam di sini. Ternyata memang seenak dan sesenyap itu!',
+        date: '2026-11-21 17:10:00'
+      },
+      {
+        name: 'Indah Puspitasari',
+        location: 'Mulyosari, Surabaya',
+        rating: 5,
+        comment: 'Kesan pertama langsung jatuh hati. Mobil wangi, disediakan air mineral, AC sejuk, dan cara menyetir drivernya halus banget pas melewati polisi tidur.',
+        date: '2026-11-23 11:50:00'
+      },
+      {
+        name: 'Wahyu Ramadhan',
+        location: 'Sedati, Sidoarjo',
+        rating: 5,
+        comment: 'Sangat terbantu untuk antar jemput keluarga dari Bandara Juanda lanjut keliling Surabaya. Bagasi muat koper besar dan tidak ribet sama sekali.',
+        date: '2026-11-25 14:05:00'
+      },
+      {
+        name: 'Kartika Sari',
+        location: 'Surabaya Utara',
+        rating: 5,
+        comment: 'Terbaik di Surabaya sejauh ini untuk sewa mobil listrik. Pelayanannya ramah dari admin sampai driver, tarif transparan, pasti bakal repeat order lagi.',
+        date: '2026-11-27 09:35:00'
+      }
+    ];
+
+    initialReviews.forEach((r, index) => {
+      const id = `REV-${String(index + 1).padStart(3, '0')}`;
+      insertReview.run(id, r.name, r.location, r.rating, r.comment, r.date);
+    });
   }
 }
 

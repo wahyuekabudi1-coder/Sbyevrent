@@ -92,7 +92,7 @@ export const BookingTrackerModal: React.FC<BookingTrackerModalProps> = ({
             <div className="relative flex-1">
               <input
                 type="text"
-                placeholder="Contoh: SJT-20261102-1234 atau TXI-..."
+                placeholder="Contoh: SJT-20261102-1234"
                 value={code}
                 onChange={e => setCode(e.target.value)}
                 className="w-full px-3.5 py-2.5 text-xs sm:text-sm uppercase font-mono rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-brand-teal text-slate-900 min-h-[44px]"

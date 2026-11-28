@@ -1,11 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { Logo } from './Logo';
 import { LiveryDividerStripe } from './EvLiveryDecals';
-import { Menu, X, Car, Search, Zap, MapPin, ChevronDown } from 'lucide-react';
+import { Menu, X, Car, Search } from 'lucide-react';
 
 interface NavbarProps {
   onOpenRental: () => void;
-  onOpenTaxi: () => void;
   onOpenTracker: () => void;
   onNavigatePage: (page: string) => void;
   currentPage: string;
@@ -13,14 +12,12 @@ interface NavbarProps {
 
 export const Navbar: React.FC<NavbarProps> = ({
   onOpenRental,
-  onOpenTaxi,
   onOpenTracker,
   onNavigatePage,
   currentPage
 }) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [cityDropdownOpen, setCityDropdownOpen] = useState(false);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -55,7 +52,6 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const scrollToSection = (sectionId: string) => {
     setMobileMenuOpen(false);
-    setCityDropdownOpen(false);
     if (currentPage !== 'home') {
       onNavigatePage('home');
       setTimeout(() => {
@@ -64,12 +60,6 @@ export const Navbar: React.FC<NavbarProps> = ({
     } else {
       document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
     }
-  };
-
-  const handleCityClick = (cityKey: string) => {
-    setMobileMenuOpen(false);
-    setCityDropdownOpen(false);
-    onNavigatePage(cityKey);
   };
 
   return (
@@ -95,75 +85,19 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Logo className="h-11 xs:h-12 sm:h-14 lg:h-16" showSubtitle={true} />
           </button>
 
-          {/* Desktop Navigation (Sederhana & Prioritas Rental, Taksi, Tarif, Kota) */}
-          <nav className="hidden lg:flex items-center gap-6 xl:gap-7">
-            <button
-              onClick={() => scrollToSection('services-section')}
-              className="text-sm font-bold text-slate-700 hover:text-brand-teal transition-colors cursor-pointer py-2"
-            >
-              Layanan Utama
-            </button>
+          {/* Desktop Navigation: Menu Krusial Saja */}
+          <nav className="hidden lg:flex items-center gap-7">
             <button
               onClick={() => scrollToSection('pricing-section')}
               className="text-sm font-bold text-slate-700 hover:text-brand-teal transition-colors cursor-pointer py-2"
             >
               Paket &amp; Tarif
             </button>
-
-            {/* Dropdown Wilayah Kota SEO */}
-            <div className="relative">
-              <button
-                onClick={() => setCityDropdownOpen(!cityDropdownOpen)}
-                className="text-sm font-bold text-slate-700 hover:text-brand-teal transition-colors cursor-pointer py-2 inline-flex items-center gap-1"
-              >
-                <span>Kota Layanan</span>
-                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${cityDropdownOpen ? 'rotate-180' : ''}`} />
-              </button>
-
-              {cityDropdownOpen && (
-                <div
-                  className="absolute top-full left-0 mt-1 w-48 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-50 space-y-1"
-                  onMouseLeave={() => setCityDropdownOpen(false)}
-                >
-                  <button
-                    onClick={() => handleCityClick('seo-surabaya')}
-                    className="w-full text-left px-3 py-2 text-xs font-bold text-slate-700 hover:bg-brand-mint hover:text-brand-teal rounded-lg transition-colors cursor-pointer"
-                  >
-                    Rental EV Surabaya
-                  </button>
-                  <button
-                    onClick={() => handleCityClick('seo-sidoarjo')}
-                    className="w-full text-left px-3 py-2 text-xs font-bold text-slate-700 hover:bg-brand-mint hover:text-brand-teal rounded-lg transition-colors cursor-pointer"
-                  >
-                    Sewa EV Sidoarjo
-                  </button>
-                  <button
-                    onClick={() => handleCityClick('seo-malang')}
-                    className="w-full text-left px-3 py-2 text-xs font-bold text-slate-700 hover:bg-brand-mint hover:text-brand-teal rounded-lg transition-colors cursor-pointer"
-                  >
-                    Rental EV Malang &amp; Batu
-                  </button>
-                  <button
-                    onClick={() => handleCityClick('seo-taxi')}
-                    className="w-full text-left px-3 py-2 text-xs font-bold text-slate-700 hover:bg-brand-mint hover:text-brand-teal rounded-lg transition-colors cursor-pointer"
-                  >
-                    Taksi Listrik (Rp7.000/km)
-                  </button>
-                </div>
-              )}
-            </div>
-
             <button
-              onClick={() => scrollToSection('why-us-section')}
+              onClick={() => scrollToSection('about-section')}
               className="text-sm font-bold text-slate-700 hover:text-brand-teal transition-colors cursor-pointer py-2"
             >
-              Keunggulan
-            </button>
-            <button
-              onClick={() => scrollToSection('reviews-section')}
-              className="text-sm font-bold text-slate-700 hover:text-brand-teal transition-colors cursor-pointer py-2"
-            >
-              Ulasan
+              Tentang Kami
             </button>
           </nav>
 
@@ -172,20 +106,11 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Cek Booking Button */}
             <button
               onClick={onOpenTracker}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-700 hover:text-brand-teal hover:bg-brand-mint rounded-xl border border-slate-200 transition-colors cursor-pointer min-h-[44px]"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-700 hover:text-brand-teal hover:bg-brand-mint rounded-xl border border-slate-200 transition-colors cursor-pointer min-h-[44px]"
               title="Lacak status booking dan info supir/kendaraan"
             >
               <Search className="w-4 h-4 text-brand-teal" />
               <span>Cek Booking</span>
-            </button>
-
-            {/* Quick Taksi Button */}
-            <button
-              onClick={onOpenTaxi}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-brand-primary bg-brand-mint hover:bg-brand-teal-light border border-brand-teal/30 rounded-xl transition-all cursor-pointer min-h-[44px]"
-            >
-              <Zap className="w-4 h-4 text-brand-teal fill-brand-teal" />
-              <span>Taksi</span>
             </button>
 
             {/* Primary Action: Pesan Rental */}
@@ -217,7 +142,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               className="hidden md:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-black text-white bg-brand-teal hover:bg-brand-teal-hover rounded-lg shadow-xs min-h-[44px] cursor-pointer"
             >
               <Car className="w-4 h-4 text-brand-lime" />
-              <span>Pesan</span>
+              <span>Pesan Rental</span>
             </button>
 
             {/* Hamburger Button with WCAG 44x44px target */}
@@ -259,89 +184,20 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
             </div>
 
-            {/* Menu Items yang Disederhanakan */}
+            {/* Menu Krusial Mobile */}
             <div className="flex flex-col space-y-1">
               <button
-                onClick={() => {
-                  onNavigatePage('home');
-                  setMobileMenuOpen(false);
-                }}
-                className={`text-left px-3 py-2.5 text-sm font-bold rounded-lg min-h-[44px] flex items-center ${
-                  currentPage === 'home' ? 'bg-brand-mint text-brand-teal' : 'text-brand-primary hover:bg-slate-50'
-                }`}
-              >
-                Beranda Utama
-              </button>
-
-              <button
-                onClick={() => scrollToSection('services-section')}
-                className="text-left px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center"
-              >
-                Dua Layanan Utama
-              </button>
-
-              <button
                 onClick={() => scrollToSection('pricing-section')}
-                className="text-left px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center"
+                className="text-left px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center cursor-pointer"
               >
-                Paket dan Tarif
-              </button>
-
-              {/* Sub-menu Wilayah Kota */}
-              <div className="pt-2 pb-1 border-t border-slate-100">
-                <span className="px-3 text-[11px] font-black uppercase text-slate-400 tracking-wider block mb-1">
-                  Wilayah Layanan:
-                </span>
-                <button
-                  onClick={() => handleCityClick('seo-surabaya')}
-                  className={`w-full text-left px-3 py-2 text-xs font-bold rounded-lg flex items-center justify-between ${
-                    currentPage === 'seo-surabaya' ? 'bg-brand-mint text-brand-teal' : 'text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <span>Rental Mobil Listrik Surabaya</span>
-                  <MapPin className="w-3.5 h-3.5 text-brand-teal" />
-                </button>
-                <button
-                  onClick={() => handleCityClick('seo-sidoarjo')}
-                  className={`w-full text-left px-3 py-2 text-xs font-bold rounded-lg flex items-center justify-between ${
-                    currentPage === 'seo-sidoarjo' ? 'bg-brand-mint text-brand-teal' : 'text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <span>Sewa Mobil Listrik Sidoarjo</span>
-                  <MapPin className="w-3.5 h-3.5 text-brand-teal" />
-                </button>
-                <button
-                  onClick={() => handleCityClick('seo-malang')}
-                  className={`w-full text-left px-3 py-2 text-xs font-bold rounded-lg flex items-center justify-between ${
-                    currentPage === 'seo-malang' ? 'bg-brand-mint text-brand-teal' : 'text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <span>Rental Mobil Listrik Malang &amp; Batu</span>
-                  <MapPin className="w-3.5 h-3.5 text-brand-teal" />
-                </button>
-                <button
-                  onClick={() => handleCityClick('seo-taxi')}
-                  className={`w-full text-left px-3 py-2 text-xs font-bold rounded-lg flex items-center justify-between ${
-                    currentPage === 'seo-taxi' ? 'bg-brand-mint text-brand-teal' : 'text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <span>Taksi Listrik (Rp7.000/km)</span>
-                  <Zap className="w-3.5 h-3.5 text-brand-teal" />
-                </button>
-              </div>
-
-              <button
-                onClick={() => scrollToSection('why-us-section')}
-                className="text-left px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center"
-              >
-                Mengapa Memilih Kami
+                Paket &amp; Tarif
               </button>
 
               <button
-                onClick={() => scrollToSection('reviews-section')}
-                className="text-left px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center"
+                onClick={() => scrollToSection('about-section')}
+                className="text-left px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center cursor-pointer"
               >
-                Ulasan Pelanggan
+                Tentang Kami
               </button>
 
               <button
@@ -349,35 +205,24 @@ export const Navbar: React.FC<NavbarProps> = ({
                   setMobileMenuOpen(false);
                   onOpenTracker();
                 }}
-                className="text-left px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center gap-2"
+                className="text-left px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center gap-2 cursor-pointer"
               >
                 <Search className="w-4 h-4 text-brand-teal" />
-                <span>Cek Status Booking</span>
+                <span>Cek Booking</span>
               </button>
             </div>
 
-            {/* Action Buttons Prioritas Mobile */}
+            {/* Action Button Prioritas Mobile */}
             <div className="pt-2 flex flex-col gap-2">
               <button
                 onClick={() => {
                   setMobileMenuOpen(false);
                   onOpenRental();
                 }}
-                className="w-full py-3 px-4 text-center font-bold text-sm text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs min-h-[44px] flex items-center justify-center gap-2"
+                className="w-full py-3 px-4 text-center font-bold text-sm text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs min-h-[44px] flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Car className="w-4 h-4 text-brand-lime" />
-                <span>Pesan Rental Mobil (H-1)</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onOpenTaxi();
-                }}
-                className="w-full py-3 px-4 text-center font-bold text-sm text-brand-primary bg-brand-mint hover:bg-brand-teal-light border border-brand-teal/20 rounded-xl min-h-[44px] flex items-center justify-center gap-2"
-              >
-                <Zap className="w-4 h-4 text-brand-teal fill-brand-teal" />
-                <span>Pesan Taksi Listrik (Rp7.000/km)</span>
+                <span>Pesan Rental</span>
               </button>
             </div>
           </div>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Calendar, Navigation, Shield, Zap, Sparkles } from 'lucide-react';
+import { Calendar, Shield, Zap, Sparkles, Headset } from 'lucide-react';
 import {
   LiveryStripe,
   CornerStrapDecal,
@@ -9,10 +9,10 @@ import {
 
 interface HeroProps {
   onOpenRental: () => void;
-  onOpenTaxi: () => void;
+  onOpenCs: () => void;
 }
 
-export const Hero: React.FC<HeroProps> = ({ onOpenRental, onOpenTaxi }) => {
+export const Hero: React.FC<HeroProps> = ({ onOpenRental, onOpenCs }) => {
   return (
     <section className="relative overflow-hidden bg-radial-[at_top_right] from-brand-mint via-white to-white pt-8 pb-12 sm:pt-12 sm:pb-16 lg:pt-16 lg:pb-24 border-b border-brand-teal/15">
       
@@ -48,25 +48,25 @@ export const Hero: React.FC<HeroProps> = ({ onOpenRental, onOpenTaxi }) => {
             </h1>
 
             <p className="text-sm sm:text-base lg:text-lg text-slate-600 leading-relaxed max-w-2xl">
-              Nikmati kenyamanan mobilitas ramah lingkungan bersama <strong>Surabaya EV Rent</strong> (Powered by Smart Journey). Layanan rental harian (H-1) dan taksi listrik di Surabaya dan Sidoarjo dengan armada modern VinFast VF e34 serta driver profesional bersertifikasi.
+              Nikmati kenyamanan mobilitas ramah lingkungan bersama <strong>Surabaya EV Rent</strong> (Powered by Smart Journey). Layanan rental mobil listrik harian (H-1) di Surabaya dan Sidoarjo dengan armada modern VinFast VF e34 serta driver profesional bersertifikasi.
             </p>
 
-            {/* Dua CTA Utama: Full width on mobile, auto on sm+ */}
+            {/* CTA Utama */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 pt-1 sm:pt-2">
               <button
                 onClick={onOpenRental}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-3.5 text-sm sm:text-base font-bold text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm transition-all cursor-pointer min-h-[48px]"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 sm:px-7 py-3.5 text-sm sm:text-base font-bold text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm transition-all cursor-pointer min-h-[48px]"
               >
                 <Calendar className="w-4 h-4 sm:w-5 sm:h-5 text-brand-lime shrink-0" />
                 <span>Pesan Rental Mobil</span>
               </button>
-
               <button
-                onClick={onOpenTaxi}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-3.5 text-sm sm:text-base font-bold text-brand-primary bg-white hover:bg-brand-mint border border-slate-300 rounded-xl transition-all cursor-pointer min-h-[48px]"
+                type="button"
+                onClick={onOpenCs}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 sm:px-7 py-3.5 text-sm sm:text-base font-bold text-brand-primary bg-white hover:bg-brand-mint border border-brand-teal/35 rounded-xl shadow-2xs hover:shadow-xs transition-all cursor-pointer min-h-[48px]"
               >
-                <Navigation className="w-4 h-4 sm:w-5 sm:h-5 text-brand-teal shrink-0" />
-                <span>Pesan Taksi (Rp7.000/km)</span>
+                <Headset className="w-4 h-4 sm:w-5 sm:h-5 text-brand-teal shrink-0" />
+                <span>Tanya CS Ana</span>
               </button>
             </div>
 
@@ -188,15 +188,15 @@ export const Hero: React.FC<HeroProps> = ({ onOpenRental, onOpenTaxi }) => {
               <div className="space-y-1.5 sm:space-y-2 pt-1 text-xs text-slate-600">
                 <div className="flex justify-between py-1 border-b border-slate-100">
                   <span className="text-slate-500">Pilihan Layanan</span>
-                  <span className="font-bold text-brand-primary text-right">Rental H-1 &amp; Taksi Listrik</span>
+                  <span className="font-bold text-brand-primary text-right">Rental Mobil Listrik (H-1)</span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-100">
                   <span className="text-slate-500">Paket Durasi</span>
                   <span className="font-bold text-brand-primary text-right">3, 5, 8, dan 12 Jam</span>
                 </div>
                 <div className="flex justify-between py-1">
-                  <span className="text-slate-500">Tarif Taksi Jarak</span>
-                  <span className="font-extrabold text-brand-teal text-right">Mulai Rp7.000 / km</span>
+                  <span className="text-slate-500">Tarif Paket Mulai</span>
+                  <span className="font-extrabold text-brand-teal text-right">Rp290.000 / 3 Jam</span>
                 </div>
               </div>
 

@@ -288,7 +288,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 <div>
                   <Logo className="h-10 sm:h-12" showSubtitle={true} />
                   <span className="text-[10px] text-slate-400 block mt-1 font-mono">
-                    Layanan Rental &amp; Taksi Mobil Listrik Resmi Jawa Timur
+                    Layanan Rental Mobil Listrik Resmi Jawa Timur
                   </span>
                 </div>
                 
@@ -394,26 +394,18 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   <div>
                     <span className="text-slate-500 block text-[11px]">Jenis Layanan:</span>
                     <strong className="text-brand-primary">
-                      {booking.serviceType === 'taxi' ? 'Taksi Listrik (Point-to-Point)' : 'Rental Mobil Listrik (Harian)'}
+                      Rental Mobil Listrik (Harian)
                     </strong>
                   </div>
                   <div>
                     <span className="text-slate-500 block text-[11px]">
-                      {booking.serviceType === 'taxi' ? 'Rincian Jarak / Durasi:' : 'Durasi Paket:'}
+                      Durasi Paket:
                     </span>
                     <strong className="text-brand-primary">
-                      {booking.serviceType === 'taxi'
-                        ? `${booking.distanceKm || 0} km (Rp7.000/km)`
-                        : `Paket ${booking.durationHours} Jam (Termasuk Driver & Listrik)`}
+                      Paket {booking.durationHours} Jam (Termasuk Driver &amp; Listrik)
                     </strong>
                   </div>
                 </div>
-
-                {booking.serviceType === 'taxi' && (
-                  <div className="p-2 rounded-lg bg-amber-50 border border-amber-200/80 text-[10px] text-amber-900">
-                    <strong>Catatan:</strong> Tarif di atas <strong>tidak termasuk tol dan parkir</strong> (dibayar mandiri oleh penumpang jika melalui tol/tempat parkir).
-                  </div>
-                )}
 
                 <div className="pt-2 border-t border-brand-teal/15">
                   <span className="text-slate-500 block text-[11px]">Nama &amp; Kontak Pemesan:</span>
@@ -423,20 +415,12 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 <div className="pt-1 space-y-1">
                   <div>
                     <span className="text-slate-500 block text-[11px]">
-                      {booking.serviceType === 'taxi' ? 'Dari (Titik Penjemputan):' : 'Titik Alamat Penjemputan:'}
+                      Titik Alamat Penjemputan:
                     </span>
                     <p className="font-semibold text-slate-800 text-[11px] leading-relaxed">
                       {booking.pickupAddress}
                     </p>
                   </div>
-                  {booking.serviceType === 'taxi' && booking.dropoffAddress && (
-                    <div>
-                      <span className="text-slate-500 block text-[11px]">Tujuan (Lokasi Pengantaran):</span>
-                      <p className="font-semibold text-slate-800 text-[11px] leading-relaxed">
-                        {booking.dropoffAddress}
-                      </p>
-                    </div>
-                  )}
                 </div>
               </div>
 

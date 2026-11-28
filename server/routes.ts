@@ -302,105 +302,7 @@ apiRouter.post('/bookings/rental', (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
-// 4. TAXI BOOKING ENGINE (OSRM Distance & Rp7.000/km)
-// -------------------------------------------------------------
-
-apiRouter.post('/bookings/taxi', (req: Request, res: Response) => {
-  const {
-    city,
-    pickupAddress,
-    dropoffAddress,
-    pickupCoords,
-    dropoffCoords,
-    distanceKm,
-    bookingDate,
-    bookingTime,
-    customerName,
-    customerPhone,
-    passengerCount,
-    notes
-  } = req.body;
-
-  if (!city || !pickupAddress || !dropoffAddress || !customerName || !customerPhone || !distanceKm) {
-    return res.status(400).json({ success: false, message: 'Data perjalanan taksi belum lengkap.' });
-  }
-
-  const phoneClean = customerPhone.replace(/[\s-]/g, '');
-  const pCount = Math.min(3, Math.max(1, Number(passengerCount) || 1));
-
-  // Ambil konfigurasi tarif taksi
-  const rateRow = db.prepare("SELECT value FROM system_settings WHERE key = 'taxi_base_fare_per_km'").get() as { value: string } | undefined;
-  const minFareRow = db.prepare("SELECT value FROM system_settings WHERE key = 'taxi_min_fare'").get() as { value: string } | undefined;
-
-  const ratePerKm = rateRow ? parseInt(rateRow.value, 10) : 7000;
-  const minFare = minFareRow ? parseInt(minFareRow.value, 10) : 25000;
-
-  const rawFare = Math.ceil(Number(distanceKm) * ratePerKm);
-  const baseFare = Math.max(minFare, rawFare);
-  // Kode Unik Pembayaran (maks. Rp300, mengutamakan hingga Rp200)
-  const uniqueCode = Number(req.body.uniqueCode) || (Math.random() < 0.7 ? Math.floor(101 + Math.random() * 99) : Math.floor(201 + Math.random() * 98));
-  const totalAmount = baseFare + uniqueCode;
-
-  const dateVal = bookingDate || getLocalDateString(0);
-  const dateCompact = dateVal.replace(/-/g, '');
-  const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-  const bookingNumber = `TXI-${dateCompact}-${randomSuffix}`;
-  const bookingId = `BKG-${crypto.randomUUID()}`;
-  const paymentUrl = `/payment/${bookingNumber}`;
-
-  try {
-    db.prepare(`
-      INSERT INTO bookings (
-        id, booking_number, service_type, city, booking_date, booking_time,
-        pickup_address, dropoff_address, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng,
-        distance_km, taxi_rate_per_km, customer_name, customer_phone,
-        passenger_count, notes, total_amount, unique_code, payment_status, booking_status
-      ) VALUES (
-        ?, ?, 'taxi', ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?, 'pending', 'pending_payment'
-      )
-    `).run(
-      bookingId,
-      bookingNumber,
-      city,
-      dateVal,
-      bookingTime || 'Segera',
-      pickupAddress,
-      dropoffAddress,
-      pickupCoords?.lat || null,
-      pickupCoords?.lng || null,
-      dropoffCoords?.lat || null,
-      dropoffCoords?.lng || null,
-      Number(distanceKm),
-      ratePerKm,
-      customerName,
-      phoneClean,
-      pCount,
-      notes || '',
-      totalAmount,
-      uniqueCode
-    );
-
-    res.json({
-      success: true,
-      message: 'Pemesanan taksi listrik berhasil dibuat.',
-      data: {
-        bookingId,
-        bookingNumber,
-        totalAmount,
-        distanceKm,
-        paymentUrl
-      }
-    });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-});
-
-// -------------------------------------------------------------
-// 5. QRIS PAYMENT VERIFICATION & ENGINE
+// 4. QRIS PAYMENT VERIFICATION & ENGINE
 // -------------------------------------------------------------
 
 // Ambil status & data checkout untuk layar pembayaran
@@ -793,7 +695,6 @@ apiRouter.get('/admin/overview', checkAdminAuth, (req: Request, res: Response) =
 
     const totalRevenue = (db.prepare("SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid'").get() as any).s;
     const rentalRevenue = (db.prepare("SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid' AND service_type = 'rental'").get() as any).s;
-    const taxiRevenue = (db.prepare("SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid' AND service_type = 'taxi'").get() as any).s;
 
     // Driver confirmation besok
     const tomorrowTrips = db.prepare(`
@@ -816,7 +717,6 @@ apiRouter.get('/admin/overview', checkAdminAuth, (req: Request, res: Response) =
         availableFleetNow: totalFleet - maintenanceFleet,
         totalRevenue,
         rentalRevenue,
-        taxiRevenue,
         tomorrowTrips
       }
     });
@@ -1241,6 +1141,112 @@ apiRouter.get('/admin/reports', checkAdminAuth, (req: Request, res: Response) =>
       cityStats,
       transactions
     });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// -------------------------------------------------------------
+// 9. ULASAN PELANGGAN & MODERASI ADMIN
+// -------------------------------------------------------------
+
+// Publik: Ambil semua ulasan yang sudah dipublish admin
+apiRouter.get('/reviews', (req: Request, res: Response) => {
+  try {
+    const reviews = db.prepare(`
+      SELECT id, customer_name, location, rating, comment, status, created_at
+      FROM reviews
+      WHERE status = 'published'
+      ORDER BY created_at DESC
+    `).all();
+    res.json({ success: true, data: reviews });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Publik: Kirim ulasan baru (status otomatis 'pending' untuk diverifikasi admin)
+apiRouter.post('/reviews', (req: Request, res: Response) => {
+  try {
+    const { customerName, location, rating, comment } = req.body;
+    const cleanName = typeof customerName === 'string' ? customerName.trim() : '';
+    const cleanLocation = typeof location === 'string' && location.trim() ? location.trim() : 'Surabaya';
+    const cleanComment = typeof comment === 'string' ? comment.trim() : '';
+    const cleanRating = Math.min(5, Math.max(1, parseInt(String(rating ?? 5), 10) || 5));
+
+    if (cleanName.length < 2 || cleanName.length > 80) {
+      return res.status(400).json({ success: false, message: 'Nama lengkap harus antara 2 hingga 80 karakter.' });
+    }
+    if (cleanLocation.length > 60) {
+      return res.status(400).json({ success: false, message: 'Lokasi maksimal 60 karakter.' });
+    }
+    if (cleanComment.length < 10 || cleanComment.length > 500) {
+      return res.status(400).json({ success: false, message: 'Ulasan minimal 10 karakter dan maksimal 500 karakter.' });
+    }
+
+    const id = `REV-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    db.prepare(`
+      INSERT INTO reviews (id, customer_name, location, rating, comment, status)
+      VALUES (?, ?, ?, ?, ?, 'pending')
+    `).run(id, cleanName, cleanLocation, cleanRating, cleanComment);
+
+    res.json({
+      success: true,
+      message: 'Terima kasih! Ulasan Anda telah dikirim dan menunggu persetujuan admin sebelum ditampilkan.',
+      data: { id, status: 'pending' }
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Admin: Ambil semua ulasan (pending di atas, lalu published)
+apiRouter.get('/admin/reviews', checkAdminAuth, (req: Request, res: Response) => {
+  try {
+    const reviews = db.prepare(`
+      SELECT id, customer_name, location, rating, comment, status, created_at
+      FROM reviews
+      ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC
+    `).all();
+    res.json({ success: true, data: reviews });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Admin: Publish (atau ubah status) ulasan
+apiRouter.patch('/admin/reviews/:id/publish', checkAdminAuth, (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const targetStatus = req.body?.status === 'pending' ? 'pending' : 'published';
+    const result = db.prepare(`
+      UPDATE reviews
+      SET status = ?
+      WHERE id = ?
+    `).run(targetStatus, id);
+
+    if (result.changes === 0) {
+      return res.status(404).json({ success: false, message: 'Ulasan tidak ditemukan.' });
+    }
+
+    res.json({
+      success: true,
+      message: targetStatus === 'published' ? 'Ulasan berhasil dipublish.' : 'Ulasan dikembalikan ke daftar tunggu.'
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Admin: Hapus ulasan
+apiRouter.delete('/admin/reviews/:id', checkAdminAuth, (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const result = db.prepare(`DELETE FROM reviews WHERE id = ?`).run(id);
+    if (result.changes === 0) {
+      return res.status(404).json({ success: false, message: 'Ulasan tidak ditemukan.' });
+    }
+    res.json({ success: true, message: 'Ulasan berhasil dihapus.' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

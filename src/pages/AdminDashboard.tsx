@@ -4,7 +4,8 @@ import {
   ArrowLeft, RefreshCw, Download, CheckCircle2,
   FileImage, Loader2, KeyRound, ExternalLink, Search,
   AlertCircle, ChevronRight, ChevronLeft, Bell, Trash2, Edit3,
-  UserCheck, MapPin, Eye, Check, X, Phone, DollarSign
+  UserCheck, MapPin, Eye, Check, X, Phone, DollarSign,
+  MessageSquare, Star
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { Logo } from '../components/Logo';
@@ -20,9 +21,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
   const [authError, setAuthError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  // 5 Menu Ramping Sesuai Permintaan
+  // Menu Pengelola
   const [activeTab, setActiveTab] = useState<
-    'analytics' | 'vehicles' | 'calendar' | 'bookings' | 'pricing'
+    'analytics' | 'vehicles' | 'calendar' | 'bookings' | 'reviews' | 'pricing'
   >('analytics');
 
   // Lonceng Notifikasi Order Baru
@@ -66,7 +67,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
   const [isLoadingBookings, setIsLoadingBookings] = useState(false);
   const [bookingSearch, setBookingSearch] = useState('');
   const [bookingFilterCity, setBookingFilterCity] = useState('');
-  const [bookingFilterService, setBookingFilterService] = useState('');
 
   // Detail & Dispatch Driver Terintegrasi untuk Pesanan Terpilih (Inline Halaman)
   const [selectedBookingDetail, setSelectedBookingDetail] = useState<any | null>(null);
@@ -75,6 +75,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
   const [pricingList, setPricingList] = useState<any[]>([]);
   const [editPriceId, setEditPriceId] = useState<string | null>(null);
   const [editPriceValue, setEditPriceValue] = useState<number>(0);
+
+  // Data Moderasi Ulasan Pelanggan
+  const [reviewsList, setReviewsList] = useState<any[]>([]);
+  const [isLoadingReviews, setIsLoadingReviews] = useState(false);
+  const [reviewActionId, setReviewActionId] = useState<string | null>(null);
 
   // Klik di luar dropdown notifikasi untuk menutup
   useEffect(() => {
@@ -105,13 +110,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
 
   useEffect(() => {
     if (isAuthenticated) {
-      if (activeTab === 'analytics') loadAnalytics();
+      if (activeTab === 'analytics') {
+        loadAnalytics();
+        loadReviews();
+      }
       if (activeTab === 'vehicles') loadVehicles();
       if (activeTab === 'calendar') {
         loadBookings();
         loadVehicles();
       }
       if (activeTab === 'bookings') loadBookings();
+      if (activeTab === 'reviews') loadReviews();
       if (activeTab === 'pricing') loadPricing();
     }
   }, [isAuthenticated, activeTab]);
@@ -154,8 +163,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
     try {
       const data = await api.getAdminBookings(adminPin, {
         search: bookingSearch,
-        city: bookingFilterCity,
-        service: bookingFilterService
+        city: bookingFilterCity
       });
       setBookings(data);
     } catch (e) {
@@ -171,6 +179,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
       setPricingList(data);
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  const loadReviews = async () => {
+    setIsLoadingReviews(true);
+    try {
+      const data = await api.getAdminReviews(adminPin);
+      setReviewsList(Array.isArray(data) ? data : []);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setIsLoadingReviews(false);
+    }
+  };
+
+  const handlePublishReview = async (id: string, status: 'published' | 'pending' = 'published') => {
+    setReviewActionId(id);
+    try {
+      await api.publishAdminReview(adminPin, id, status);
+      await loadReviews();
+    } catch (e: any) {
+      console.error(e);
+    } finally {
+      setReviewActionId(null);
+    }
+  };
+
+  const handleDeleteReview = async (id: string) => {
+    setReviewActionId(id);
+    try {
+      await api.deleteAdminReview(adminPin, id);
+      setReviewsList(prev => prev.filter(r => r.id !== id));
+    } catch (e: any) {
+      console.error(e);
+    } finally {
+      setReviewActionId(null);
     }
   };
 
@@ -427,12 +471,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
     return bookings.filter(b => b.booking_date === selectedCalendarDate && b.booking_status !== 'cancelled');
   }, [bookings, selectedCalendarDate]);
 
-  // Definisi 5 Menu Navigasi
+  const pendingReviewsCount = useMemo(
+    () => reviewsList.filter(r => r.status === 'pending').length,
+    [reviewsList]
+  );
+
+  // Definisi Menu Navigasi
   const navItems = [
     { id: 'analytics', label: 'Analitik', icon: TrendingUp },
     { id: 'vehicles', label: 'Mobil', icon: Car },
     { id: 'calendar', label: 'Kalender', icon: Calendar },
     { id: 'bookings', label: 'Data Pemesanan', icon: FileText, badge: pendingBookings.length },
+    { id: 'reviews', label: 'Ulasan', icon: MessageSquare, badge: pendingReviewsCount },
     { id: 'pricing', label: 'Pengaturan Tarif', icon: Settings },
   ];
 
@@ -764,9 +814,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                         Rp{stats.totalRevenue?.toLocaleString('id-ID')}
                       </span>
                       <div className="text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-800 flex justify-between font-mono">
-                        <span>Rental: Rp{stats.rentalRevenue?.toLocaleString('id-ID')}</span>
-                        <span>·</span>
-                        <span>Taksi: Rp{stats.taxiRevenue?.toLocaleString('id-ID')}</span>
+                        <span>Rental EV: Rp{stats.rentalRevenue?.toLocaleString('id-ID')}</span>
                       </div>
                     </div>
 
@@ -1492,15 +1540,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                   <option value="Surabaya">Surabaya</option>
                   <option value="Sidoarjo">Sidoarjo</option>
                 </select>
-                <select
-                  value={bookingFilterService}
-                  onChange={e => setBookingFilterService(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white min-h-[40px]"
-                >
-                  <option value="">Semua Layanan</option>
-                  <option value="rental">Rental Listrik</option>
-                  <option value="taxi">Taksi Listrik</option>
-                </select>
                 <button
                   type="button"
                   onClick={loadBookings}
@@ -1710,6 +1749,154 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                     ))}
                   </tbody>
                 </table>
+              </div>
+            </div>
+          )}
+
+          {/* ========================================================================= */}
+          {/* MENU MODERASI ULASAN PELANGGAN (PUBLISH / HAPUS) */}
+          {/* ========================================================================= */}
+          {activeTab === 'reviews' && (
+            <div className="space-y-6 max-w-6xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
+                <div>
+                  <h1 className="text-lg sm:text-2xl font-extrabold text-white tracking-tight">
+                    Moderasi Ulasan Pelanggan
+                  </h1>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Ulasan baru masuk ke daftar tunggu terlebih dahulu. Admin dapat mempublish atau menghapus ulasan.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadReviews}
+                  disabled={isLoadingReviews}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition-colors min-h-[38px] self-start sm:self-auto cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingReviews ? 'animate-spin' : ''}`} />
+                  <span>Segarkan Ulasan</span>
+                </button>
+              </div>
+
+              {/* Ringkasan Status Ulasan */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800">
+                  <span className="text-[11px] font-medium text-slate-400 block">Total Ulasan</span>
+                  <span className="text-2xl font-extrabold text-white mt-1 block font-mono">
+                    {reviewsList.length}
+                  </span>
+                </div>
+                <div className="p-4 rounded-2xl bg-slate-950 border border-amber-500/30">
+                  <span className="text-[11px] font-medium text-amber-400 block">Menunggu Persetujuan</span>
+                  <span className="text-2xl font-extrabold text-amber-300 mt-1 block font-mono">
+                    {pendingReviewsCount}
+                  </span>
+                </div>
+                <div className="p-4 rounded-2xl bg-slate-950 border border-emerald-500/30">
+                  <span className="text-[11px] font-medium text-emerald-400 block">Tayang (Published)</span>
+                  <span className="text-2xl font-extrabold text-emerald-300 mt-1 block font-mono">
+                    {reviewsList.filter(r => r.status === 'published').length}
+                  </span>
+                </div>
+              </div>
+
+              {/* Daftar Ulasan */}
+              <div className="space-y-3">
+                {isLoadingReviews && reviewsList.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400 bg-slate-950 rounded-2xl border border-slate-800">
+                    Memuat daftar ulasan pelanggan...
+                  </div>
+                ) : reviewsList.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400 bg-slate-950 rounded-2xl border border-slate-800">
+                    Belum ada ulasan masuk.
+                  </div>
+                ) : (
+                  reviewsList.map(r => {
+                    const isPending = r.status === 'pending';
+                    const isBusy = reviewActionId === r.id;
+                    return (
+                      <div
+                        key={r.id}
+                        className={`p-4 sm:p-5 rounded-2xl bg-slate-950 border transition-colors flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+                          isPending ? 'border-amber-500/50 bg-amber-950/10' : 'border-slate-800'
+                        }`}
+                      >
+                        <div className="space-y-1.5 flex-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-sm text-white">{r.customer_name}</span>
+                            <span className="text-[11px] text-slate-400">· {r.location}</span>
+                            <div className="flex items-center gap-0.5 ml-1">
+                              {Array.from({ length: 5 }).map((_, i) => (
+                                <Star
+                                  key={i}
+                                  className={`w-3.5 h-3.5 ${
+                                    i < (r.rating || 5)
+                                      ? 'text-amber-400 fill-amber-400'
+                                      : 'text-slate-700'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                            {isPending ? (
+                              <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                                Menunggu Persetujuan
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                                Published
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                            &ldquo;{r.comment}&rdquo;
+                          </p>
+
+                          <div className="text-[10px] text-slate-500 font-mono">
+                            ID: {r.id} · Dikirim: {r.created_at}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isPending ? (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handlePublishReview(r.id, 'published')}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer min-h-[38px]"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              )}
+                              <span>Publish</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handlePublishReview(r.id, 'pending')}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 text-xs font-semibold border border-slate-700 transition-colors cursor-pointer min-h-[38px]"
+                            >
+                              <span>Sembunyikan</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDeleteReview(r.id)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-950/70 hover:bg-rose-600 disabled:opacity-50 text-rose-300 hover:text-white border border-rose-800/80 text-xs font-bold transition-colors cursor-pointer min-h-[38px]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Hapus</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             </div>
           )}

@@ -1,18 +1,16 @@
 import React, { useState, useRef } from 'react';
-import { Calendar, Navigation, CheckCircle2, Info, ChevronLeft, ChevronRight, MoveHorizontal } from 'lucide-react';
+import { Calendar, CheckCircle2, Info, ChevronLeft, ChevronRight, MoveHorizontal } from 'lucide-react';
 import { LiveryStripe, CornerStrapDecal } from './EvLiveryDecals';
 import { RentalPricingItem } from '../types';
 
 interface ServicesAndPackagesProps {
   pricingList: RentalPricingItem[];
   onOpenRental: (prefill?: { model?: string; hours?: number }) => void;
-  onOpenTaxi: () => void;
 }
 
 export const ServicesAndPackages: React.FC<ServicesAndPackagesProps> = ({
   pricingList,
-  onOpenRental,
-  onOpenTaxi
+  onOpenRental
 }) => {
   const [selectedModel] = useState<'VinFast VF e34'>('VinFast VF e34');
   const packagesScrollRef = useRef<HTMLDivElement>(null);
@@ -38,8 +36,8 @@ export const ServicesAndPackages: React.FC<ServicesAndPackagesProps> = ({
 
   return (
     <div className="space-y-12 sm:space-y-16 lg:space-y-20 py-12 sm:py-16 lg:py-20 bg-white">
-      {/* SECTION 5 — DUA KARTU LAYANAN UTAMA */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      {/* SECTION 5 — LAYANAN UTAMA */}
+      <section id="services-section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="text-center max-w-3xl mx-auto mb-10 sm:mb-14">
           <div className="flex items-center justify-center gap-2 mb-2">
             <LiveryStripe variant="slanted" />
@@ -49,18 +47,18 @@ export const ServicesAndPackages: React.FC<ServicesAndPackagesProps> = ({
             <LiveryStripe variant="slanted" className="rotate-180" />
           </div>
           <h2 className="mt-1.5 sm:mt-2 text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-brand-primary">
-            DUA LAYANAN UTAMA KAMI
+            LAYANAN UTAMA KAMI
           </h2>
           <div className="flex justify-center my-2.5">
             <LiveryStripe variant="horizontal" />
           </div>
           <p className="mt-1 text-slate-600 text-xs sm:text-sm lg:text-base leading-relaxed">
-            Fleksibilitas penuh untuk kebutuhan perjalanan harian, drop-off bandara, maupun sewa harian bersama driver berpengalaman.
+            Fleksibilitas penuh untuk kebutuhan perjalanan harian, agenda bisnis, maupun wisata keluarga bersama driver berpengalaman.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 sm:gap-8">
-          {/* KARTU A: RENTAL MOBIL LISTRIK */}
+        <div className="max-w-3xl mx-auto">
+          {/* KARTU RENTAL MOBIL LISTRIK */}
           <div
             id="rental-section"
             className="relative p-5 sm:p-8 rounded-2xl border-2 border-brand-teal/20 bg-brand-mint/40 flex flex-col justify-between hover:border-brand-teal transition-all shadow-xs overflow-hidden"
@@ -124,78 +122,11 @@ export const ServicesAndPackages: React.FC<ServicesAndPackagesProps> = ({
               </button>
             </div>
           </div>
-
-          {/* KARTU B: TAKSI MOBIL LISTRIK */}
-          <div
-            id="taxi-section"
-            className="relative p-5 sm:p-8 rounded-2xl border border-slate-200 bg-white flex flex-col justify-between hover:border-brand-teal transition-all shadow-xs overflow-hidden"
-          >
-            {/* Corner Livery Strap */}
-            <div className="absolute top-0 right-0 z-10">
-              <CornerStrapDecal label="TAKSI // KM" />
-            </div>
-            <div className="space-y-5 sm:space-y-6">
-              <div className="flex items-center justify-between">
-                <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-brand-primary text-white flex items-center justify-center shadow-xs">
-                  <Navigation className="w-5 h-5 sm:w-6 sm:h-6 text-brand-lime" />
-                </div>
-                <span className="text-[11px] font-bold text-brand-teal bg-brand-mint px-2.5 py-1 rounded-lg border border-brand-teal/20 shadow-2xs">
-                  Point-to-Point
-                </span>
-              </div>
-
-              <div>
-                <span className="text-[10px] sm:text-xs font-bold text-brand-teal uppercase tracking-wider">
-                  Tarif Berdasarkan Jarak
-                </span>
-                <h3 className="text-xl sm:text-2xl font-extrabold text-brand-primary mt-1">
-                  TAKSI MOBIL LISTRIK
-                </h3>
-                <p className="text-slate-600 mt-1.5 text-xs sm:text-sm leading-relaxed">
-                  Layanan perjalanan menggunakan mobil listrik dengan tarif berdasarkan jarak perjalanan.
-                </p>
-              </div>
-
-              <div className="p-3.5 sm:p-4 rounded-xl bg-brand-mint/60 border border-brand-teal/20">
-                <span className="text-[11px] sm:text-xs text-brand-teal font-semibold block">Tarif Dasar Resmi</span>
-                <div className="text-2xl sm:text-3xl font-extrabold text-brand-primary mt-0.5">
-                  Rp7.000 <span className="text-xs sm:text-sm font-normal text-slate-500">/ kilometer</span>
-                </div>
-                <span className="text-[11px] sm:text-xs text-slate-500 block mt-1">
-                  Minimal tarif Rp25.000 · Perhitungan rute presisi OpenStreetMap
-                </span>
-              </div>
-
-              <div className="space-y-2 sm:space-y-2.5">
-                <div className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700">
-                  <CheckCircle2 className="w-4 h-4 text-brand-teal shrink-0 mt-0.5" />
-                  <span>Pilih titik penjemputan dan tujuan langsung</span>
-                </div>
-                <div className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700">
-                  <CheckCircle2 className="w-4 h-4 text-brand-teal shrink-0 mt-0.5" />
-                  <span>Estimasi jarak dan biaya transparan seketika</span>
-                </div>
-                <div className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700">
-                  <CheckCircle2 className="w-4 h-4 text-brand-teal shrink-0 mt-0.5" />
-                  <span>Bisa dipesan sekarang atau dijadwalkan</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="pt-6 sm:pt-8">
-              <button
-                onClick={onOpenTaxi}
-                className="w-full py-3.5 px-4 text-center font-bold text-xs sm:text-sm text-white bg-brand-primary hover:bg-brand-teal rounded-xl transition-colors cursor-pointer min-h-[48px] flex items-center justify-center"
-              >
-                Kalkulasi Rute &amp; Pesan Taksi Listrik
-              </button>
-            </div>
-          </div>
         </div>
       </section>
 
       {/* SECTION 6 — PAKET RENTAL & HARGA RESMI */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <section id="pricing-section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="border-t border-slate-200 pt-10 sm:pt-16">
           
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6 sm:mb-8">
@@ -219,8 +150,8 @@ export const ServicesAndPackages: React.FC<ServicesAndPackagesProps> = ({
                 </div>
               </div>
 
-              {/* Slider Arrow Buttons for Packages */}
-              <div className="flex items-center gap-1.5 ml-auto sm:ml-0">
+              {/* Slider Arrow Buttons for Mobile & Mini Tablet (< md) */}
+              <div className="flex md:hidden items-center gap-1.5 ml-auto sm:ml-0">
                 <button
                   type="button"
                   onClick={() => scrollPackages('left')}
@@ -241,40 +172,40 @@ export const ServicesAndPackages: React.FC<ServicesAndPackagesProps> = ({
             </div>
           </div>
 
-          {/* Hint geser paket di mobile */}
-          <div className="flex sm:hidden items-center gap-1.5 text-[11px] font-bold text-brand-teal bg-brand-mint/60 px-3 py-1.5 rounded-lg border border-brand-teal/20 mb-3 w-fit">
+          {/* Hint geser paket di layar kecil (< md) */}
+          <div className="flex md:hidden items-center gap-1.5 text-[11px] font-bold text-brand-teal bg-brand-mint/60 px-3 py-1.5 rounded-lg border border-brand-teal/20 mb-3 w-fit">
             <MoveHorizontal className="w-3.5 h-3.5 animate-pulse" />
             <span>Geser ke samping untuk melihat seluruh paket durasi</span>
           </div>
 
-          {/* 4 Paket Durasi: Horizontal swipeable on mobile, responsive grid on desktop */}
+          {/* 4 Paket Durasi: 1 baris geser di HP/mini-tablet (< md), langsung 4 sejajar di tablet (md) & desktop (lg) */}
           <div
             ref={packagesScrollRef}
-            className="flex overflow-x-auto snap-x snap-mandatory pb-4 gap-4 scrollbar-none sm:grid sm:grid-cols-2 lg:grid-cols-4 sm:overflow-visible"
+            className="flex overflow-x-auto snap-x snap-mandatory pb-4 gap-3.5 scrollbar-none md:grid md:grid-cols-4 md:gap-3 lg:gap-4 md:overflow-visible md:pb-0"
             style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
           >
             {displayPackages.map((pkg, idx) => (
               <div
                 key={idx}
-                className="shrink-0 w-[270px] sm:w-auto snap-center rounded-2xl border-2 border-slate-200 bg-white p-5 sm:p-6 flex flex-col justify-between hover:border-brand-teal hover:shadow-md transition-all"
+                className="shrink-0 w-[260px] sm:w-[270px] md:w-auto snap-center rounded-2xl border-2 border-slate-200 bg-white p-5 md:p-3.5 lg:p-6 flex flex-col justify-between hover:border-brand-teal hover:shadow-md transition-all"
               >
                 <div>
-                  <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5 sm:mb-2">
+                  <div className="flex items-center justify-between gap-1 text-xs md:text-[10px] lg:text-xs text-slate-500 mb-1.5 lg:mb-2">
                     <span>Durasi</span>
-                    <span className="font-bold text-brand-teal">Termasuk Driver</span>
+                    <span className="font-bold text-brand-teal whitespace-nowrap">Termasuk Driver</span>
                   </div>
-                  <h3 className="text-xl sm:text-2xl font-extrabold text-brand-primary">
+                  <h3 className="text-xl md:text-base lg:text-2xl font-extrabold text-brand-primary leading-tight">
                     Paket {pkg.duration_hours} Jam
                   </h3>
-                  <div className="mt-1 text-xs text-slate-600">
+                  <div className="mt-1 text-xs md:text-[11px] lg:text-xs text-slate-600">
                     Batas Jarak: <strong className="text-brand-primary font-bold">{pkg.km_limit} km</strong>
                   </div>
 
-                  <div className="my-4 sm:my-6 py-3 sm:py-4 border-y border-slate-100">
-                    <div className="text-xl sm:text-2xl font-extrabold text-brand-primary">
+                  <div className="my-4 md:my-3.5 lg:my-6 py-3 md:py-2.5 lg:py-4 border-y border-slate-100">
+                    <div className="text-xl md:text-lg lg:text-2xl font-extrabold text-brand-primary tracking-tight whitespace-nowrap">
                       Rp{pkg.price.toLocaleString('id-ID')}
                     </div>
-                    <span className="text-[10px] sm:text-[11px] text-slate-500 block mt-0.5">
+                    <span className="text-[10px] lg:text-[11px] text-slate-500 block mt-0.5 leading-snug">
                       {selectedModel} · All-in supir &amp; listrik
                     </span>
                   </div>
@@ -282,7 +213,7 @@ export const ServicesAndPackages: React.FC<ServicesAndPackagesProps> = ({
 
                 <button
                   onClick={() => onOpenRental({ model: selectedModel, hours: pkg.duration_hours })}
-                  className="w-full py-2.5 px-3 text-center text-xs font-bold text-brand-teal bg-brand-mint hover:bg-brand-teal hover:text-white border border-brand-teal/20 rounded-xl transition-all cursor-pointer min-h-[44px] flex items-center justify-center"
+                  className="w-full py-2.5 px-3 md:px-2 lg:px-3 text-center text-xs md:text-[11px] lg:text-xs font-bold text-brand-teal bg-brand-mint hover:bg-brand-teal hover:text-white border border-brand-teal/20 rounded-xl transition-all cursor-pointer min-h-[42px] lg:min-h-[44px] flex items-center justify-center whitespace-nowrap"
                 >
                   Pilih Paket {pkg.duration_hours} Jam
                 </button>
