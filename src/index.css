@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 @theme {
+  /* Brand Colors */
   --color-brand-dark: #062426;
   --color-brand-primary: #093032;
   --color-brand-teal: #017A83;
@@ -13,26 +14,238 @@
   --color-brand-emerald-hover: #036c38;
   --color-brand-mint: #F0FAF7;
   --color-brand-mint-subtle: #E6F5F0;
+
+  /* Centralized Two-Font Typography System: Manrope (Primary) + Inter (Secondary) */
+  --font-display: "Manrope", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-heading: "Manrope", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
+
+:root {
+  /* Typography Families */
+  --font-primary: "Manrope", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-secondary: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  /* Scale & Rhythm Tokens */
+  --tracking-h1: -0.04em;
+  --tracking-h2: -0.03em;
+  --tracking-h3: -0.02em;
+  --tracking-h4: -0.015em;
+  --tracking-btn: -0.01em;
+
+  --leading-h1: 1.08;
+  --leading-h2: 1.15;
+  --leading-h3: 1.25;
+  --leading-h4: 1.3;
+  --leading-body-lg: 1.7;
+  --leading-body: 1.65;
+  --leading-body-sm: 1.5;
+  --leading-caption: 1.4;
+}
+
 @layer base {
   html {
     scroll-behavior: smooth;
     -webkit-text-size-adjust: 100%;
     overflow-x: hidden;
+    font-family: var(--font-secondary);
   }
 
   body {
     overflow-x: hidden;
     width: 100%;
     min-height: 100vh;
+    font-family: var(--font-secondary);
+    font-size: 0.9375rem; /* 15px */
+    line-height: var(--leading-body);
+    font-weight: 400;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-primary);
+    text-wrap: balance;
+  }
+
+  button {
+    font-family: var(--font-primary);
+  }
+
+  input, select, textarea {
+    font-family: var(--font-secondary);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    font-family: var(--font-secondary);
+    font-weight: 400;
+    font-size: 0.875rem; /* 14px */
+  }
+
   /* Safe tap target defaults for mobile touch */
   button, a, input, select, textarea {
     touch-action: manipulation;
+  }
+}
+
+@layer components {
+  /* H1 — Hero Heading (Manrope 800, 36-42px mobile, 46-52px tablet, 56-68px desktop) */
+  .type-h1 {
+    font-family: var(--font-primary);
+    font-weight: 800;
+    font-size: clamp(2.25rem, 4.4vw, 3.75rem); /* 36px -> 48px tablet -> 60px desktop */
+    line-height: var(--leading-h1);
+    letter-spacing: var(--tracking-h1);
+  }
+
+  /* H2 — Section Heading (Manrope 700, 28-34px mobile, 36-44px desktop) */
+  .type-h2 {
+    font-family: var(--font-primary);
+    font-weight: 700;
+    font-size: clamp(1.75rem, 2.8vw, 2.5rem); /* 28px -> 36px-40px desktop */
+    line-height: var(--leading-h2);
+    letter-spacing: var(--tracking-h2);
+  }
+
+  /* H3 — Subsection Heading (Manrope 700, 21-24px mobile, 24-28px desktop) */
+  .type-h3 {
+    font-family: var(--font-primary);
+    font-weight: 700;
+    font-size: clamp(1.3125rem, 1.8vw, 1.625rem); /* 21px -> 26px desktop */
+    line-height: var(--leading-h3);
+    letter-spacing: var(--tracking-h3);
+  }
+
+  /* H4 — Card Heading (Manrope 600, 17-20px mobile, 18-22px desktop) */
+  .type-h4 {
+    font-family: var(--font-primary);
+    font-weight: 600;
+    font-size: clamp(1.0625rem, 1.3vw, 1.25rem); /* 17px -> 20px desktop */
+    line-height: var(--leading-h4);
+    letter-spacing: var(--tracking-h4);
+  }
+
+  /* Body Large (Inter 400, 17-18px, lh 1.7) */
+  .type-body-lg {
+    font-family: var(--font-secondary);
+    font-weight: 400;
+    font-size: clamp(1.0625rem, 1.15vw, 1.125rem); /* 17px -> 18px */
+    line-height: var(--leading-body-lg);
+  }
+
+  /* Body Regular (Inter 400, 15-16px, lh 1.65) */
+  .type-body {
+    font-family: var(--font-secondary);
+    font-weight: 400;
+    font-size: clamp(0.9375rem, 1vw, 1rem); /* 15px -> 16px */
+    line-height: var(--leading-body);
+  }
+
+  /* Body Small (Inter 400, 13-14px, lh 1.5) */
+  .type-body-sm {
+    font-family: var(--font-secondary);
+    font-weight: 400;
+    font-size: 0.875rem; /* 14px */
+    line-height: var(--leading-body-sm);
+  }
+
+  /* Caption / Metadata (Inter 500, 12-13px, lh 1.4) */
+  .type-caption {
+    font-family: var(--font-secondary);
+    font-weight: 500;
+    font-size: 0.78125rem; /* 12.5px */
+    line-height: var(--leading-caption);
+  }
+
+  /* Navigation Menu (Manrope 600, 14-15px) */
+  .type-nav {
+    font-family: var(--font-primary);
+    font-weight: 600;
+    font-size: 0.9375rem; /* 15px */
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+  }
+
+  /* Primary & Secondary Button (Manrope 700, 14-15px) */
+  .type-btn {
+    font-family: var(--font-primary);
+    font-weight: 700;
+    font-size: 0.9375rem; /* 15px */
+    line-height: 1.25;
+    letter-spacing: var(--tracking-btn);
+  }
+
+  .type-btn-sm {
+    font-family: var(--font-primary);
+    font-weight: 700;
+    font-size: 0.875rem; /* 14px */
+    line-height: 1.25;
+    letter-spacing: var(--tracking-btn);
+  }
+
+  /* Rental Price (Manrope 800, 28-32px, tabular numerals) */
+  .type-price {
+    font-family: var(--font-primary);
+    font-weight: 800;
+    font-size: clamp(1.75rem, 2.2vw, 2rem); /* 28px -> 32px */
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Price Unit (/day, /hour — Inter 400, 13px) */
+  .type-price-unit {
+    font-family: var(--font-secondary);
+    font-weight: 400;
+    font-size: 0.8125rem; /* 13px */
+    line-height: 1.4;
+  }
+
+  /* Vehicle Specification Label (Inter 400, 13px) & Value (Manrope 700, 15-17px, tabular) */
+  .type-spec-label {
+    font-family: var(--font-secondary);
+    font-weight: 400;
+    font-size: 0.8125rem; /* 13px */
+    line-height: 1.4;
+  }
+
+  .type-spec-value {
+    font-family: var(--font-primary);
+    font-weight: 700;
+    font-size: 0.9375rem; /* 15px */
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Form Controls */
+  .type-label {
+    font-family: var(--font-secondary);
+    font-weight: 600;
+    font-size: 0.875rem; /* 14px */
+    line-height: 1.4;
+  }
+
+  .type-input {
+    font-family: var(--font-secondary);
+    font-weight: 400;
+    font-size: 0.9375rem; /* 15px */
+    line-height: 1.5;
+  }
+
+  .type-helper {
+    font-family: var(--font-secondary);
+    font-weight: 400;
+    font-size: 0.78125rem; /* 12.5px */
+    line-height: 1.45;
+  }
+
+  /* Tabular numerals helper for prices, battery, range, schedules, and IDs */
+  .num-tabular {
+    font-variant-numeric: tabular-nums;
   }
 }
 

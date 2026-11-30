@@ -1,55 +1,192 @@
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
-import { db } from './db.ts';
+import { dbAdapter, dbTransaction, ensureDatabaseReady, getDatabaseMode, isPersistentDatabase } from './db.ts';
+import {
+  ArtoPayError,
+  cancelArtoPayPaymentLink,
+  createArtoPayPaymentLink,
+  getArtoPayPaymentLinkDetail,
+  getArtoPayStatusSummary,
+  isSafeArtoPayUrl,
+  verifyArtoPayWebhookSignature,
+} from './artopay.ts';
+import { createRateLimiter } from './rateLimit.ts';
 
 export const apiRouter = express.Router();
 
-// Helper: Format tanggal lokal YYYY-MM-DD
+// Ensure DB schema & migrations are always initialized before handling any API request
+apiRouter.use(async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    await ensureDatabaseReady();
+    next();
+  } catch (err: any) {
+    console.error('[DB Init Error]:', err);
+    res.status(500).json({ success: false, message: 'Gagal menginisialisasi koneksi database.' });
+  }
+});
+
+// Rate limiters for sensitive endpoints
+const bookingLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 30,
+  keyPrefix: 'booking',
+  message: 'Terlalu banyak percobaan pemesanan. Silakan tunggu beberapa menit.',
+});
+
+const paymentLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 60,
+  keyPrefix: 'payment',
+  message: 'Terlalu banyak permintaan pembayaran. Silakan coba lagi sebentar.',
+});
+
+const webhookLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 180,
+  keyPrefix: 'webhook',
+  message: 'Webhook rate limit exceeded.',
+});
+
+const adminLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 120,
+  keyPrefix: 'admin',
+  message: 'Terlalu banyak permintaan admin. Silakan tunggu sebentar.',
+});
+
+// Helper: Format tanggal lokal YYYY-MM-DD (WIB UTC+7)
 function getLocalDateString(offsetDays = 0): string {
-  const d = new Date();
-  d.setDate(d.getDate() + offsetDays);
-  return d.toISOString().split('T')[0];
+  const wibNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  wibNow.setUTCDate(wibNow.getUTCDate() + offsetDays);
+  return wibNow.toISOString().split('T')[0];
 }
 
-// Helper: Bersihkan booking yang kedaluwarsa (lock timeout 15 menit)
-function cleanExpiredBookings() {
-  const now = new Date().toISOString();
-  db.prepare(`
-    UPDATE bookings 
-    SET payment_status = 'expired', 
-        booking_status = 'cancelled',
-        updated_at = ?
-    WHERE payment_status = 'pending' 
-      AND expires_at IS NOT NULL 
-      AND expires_at < ?
-  `).run(now, now);
+// Helper: Normalize Indonesian phone number for comparison
+function normalizePhone(phone: string): string {
+  const digits = String(phone || '').replace(/[^0-9]/g, '');
+  if (digits.startsWith('62')) return '0' + digits.slice(2);
+  if (digits.startsWith('8')) return '0' + digits;
+  return digits;
 }
+
+// Helper: Read consistent payment lock timeout (minutes) across Rental & Taxi
+async function getPaymentTimeoutMinutes(): Promise<number> {
+  const row = await dbAdapter.get<{ value: string }>(
+    `SELECT value FROM system_settings WHERE key = 'lock_timeout_minutes'`
+  );
+  const parsed = Number(row?.value);
+  if (Number.isFinite(parsed) && parsed >= 5 && parsed <= 1440) {
+    return Math.round(parsed);
+  }
+  return 15;
+}
+
+// Helper: Consistent backend expiry enforcement (NEVER cancels paid bookings!)
+export async function cleanExpiredBookings(): Promise<number> {
+  const now = new Date().toISOString();
+  const result = await dbAdapter.run(
+    `UPDATE bookings
+     SET payment_status = 'expired',
+         booking_status = 'cancelled',
+         updated_at = ?
+     WHERE payment_status = 'pending'
+       AND COALESCE(payment_expires_at, expires_at) IS NOT NULL
+       AND COALESCE(payment_expires_at, expires_at) < ?`,
+    [now, now]
+  );
+  return result.changes;
+}
+
+// Helper: Timing-safe string comparison
+function safeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+// Helper: Server-side authoritative Taxi fare calculation (never trusts frontend price)
+const TAXI_BASE_FARE = 15000;
+const TAXI_RATE_PER_KM = 7000;
+const TAXI_MIN_FARE = 35000;
+
+function haversineDistanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (v: number) => (v * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  // Multiply road factor ~1.25 for urban routes
+  return Math.round(R * c * 1.25 * 10) / 10;
+}
+
+function calculateAuthoritativeTaxiFare(distanceKm: number): { distanceKm: number; totalAmount: number } {
+  const cleanDist = Math.max(1, Math.min(500, Math.round(distanceKm * 10) / 10));
+  const rawFare = Math.round((TAXI_BASE_FARE + cleanDist * TAXI_RATE_PER_KM) / 1000) * 1000;
+  return {
+    distanceKm: cleanDist,
+    totalAmount: Math.max(TAXI_MIN_FARE, rawFare),
+  };
+}
+
+// Helper: Format ArtoPay payment method string cleanly
+function formatWebhookPaymentMethod(data: any): string {
+  const method = String(data?.paymentMethod || data?.paymentMethodSlug || '').trim();
+  const bank = String(data?.bank || data?.bankCode || '').trim();
+  if (method && bank && !method.toLowerCase().includes(bank.toLowerCase())) {
+    return `${method} (${bank})`;
+  }
+  return method || bank || 'ArtoPay';
+}
+
+// -------------------------------------------------------------
+// 0. HEALTH & GATEWAY STATUS (NO SECRETS EXPOSED)
+// -------------------------------------------------------------
+apiRouter.get('/health', async (_req: Request, res: Response) => {
+  res.json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    environment: process.env.NODE_ENV || 'development',
+    databaseMode: getDatabaseMode(),
+    persistentDatabase: isPersistentDatabase(),
+    paymentGateway: {
+      provider: 'artopay',
+      ...getArtoPayStatusSummary(),
+    },
+  });
+});
 
 // -------------------------------------------------------------
 // 1. PUBLIC APIS: PRICING & SETTINGS
 // -------------------------------------------------------------
 
-apiRouter.get('/settings', (req: Request, res: Response) => {
+apiRouter.get('/settings', async (_req: Request, res: Response) => {
   try {
-    const rows = db.prepare('SELECT key, value FROM system_settings').all() as { key: string; value: string }[];
+    const rows = await dbAdapter.all<{ key: string; value: string }>(
+      `SELECT key, value FROM system_settings WHERE key NOT IN ('admin_pin', 'qris_image_url')`
+    );
     const settings: Record<string, string> = {};
     for (const r of rows) {
       settings[r.key] = r.value;
     }
+    settings.payment_gateway = 'artopay';
     res.json({ success: true, data: settings });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-apiRouter.get('/pricing', (req: Request, res: Response) => {
+apiRouter.get('/pricing', async (_req: Request, res: Response) => {
   try {
-    const rows = db.prepare(`
-      SELECT id, vehicle_model, city, duration_hours, km_limit, price, overtime_rate_per_hour, extra_km_rate 
-      FROM rental_pricing 
-      WHERE is_active = 1
-      ORDER BY vehicle_model, duration_hours ASC
-    `).all();
+    const rows = await dbAdapter.all(
+      `SELECT id, vehicle_model, city, duration_hours, km_limit, price, overtime_rate_per_hour, extra_km_rate
+       FROM rental_pricing
+       WHERE is_active = 1
+       ORDER BY vehicle_model, duration_hours ASC`
+    );
     res.json({ success: true, data: rows });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -60,8 +197,8 @@ apiRouter.get('/pricing', (req: Request, res: Response) => {
 // 2. AVAILABILITY ENGINE (H-1 Rule & Dynamic Fleet Count)
 // -------------------------------------------------------------
 
-apiRouter.get('/availability', (req: Request, res: Response) => {
-  cleanExpiredBookings();
+apiRouter.get('/availability', async (req: Request, res: Response) => {
+  await cleanExpiredBookings();
 
   const { city, date } = req.query as { city?: string; date?: string };
 
@@ -69,43 +206,39 @@ apiRouter.get('/availability', (req: Request, res: Response) => {
     return res.status(400).json({ success: false, message: 'Kota dan tanggal wajib ditentukan.' });
   }
 
-  // Aturan H-1: Tidak boleh hari ini atau tanggal lampau
   const todayStr = getLocalDateString(0);
   if (date <= todayStr) {
     return res.status(400).json({
       success: false,
-      message: 'Pemesanan rental mobil listrik minimal H-1. Tidak dapat memesan untuk hari ini atau tanggal lampau.'
+      message: 'Pemesanan rental mobil listrik minimal H-1. Tidak dapat memesan untuk hari ini atau tanggal lampau.',
     });
   }
 
   try {
-    // Ambil semua armada aktif di wilayah layanan Surabaya dan Sidoarjo
-    const totalVehicles = db.prepare(`
-      SELECT id, model, city 
-      FROM vehicles 
-      WHERE (city = ? OR city IN ('Surabaya', 'Sidoarjo')) 
-        AND is_active = 1 
-        AND in_maintenance = 0
-    `).all(city) as { id: string; model: string; city: string }[];
+    const totalVehicles = await dbAdapter.all<{ id: string; model: string; city: string }>(
+      `SELECT id, model, city
+       FROM vehicles
+       WHERE (city = ? OR city IN ('Surabaya', 'Sidoarjo'))
+         AND is_active = 1
+         AND in_maintenance = 0`,
+      [city]
+    );
 
-    // Ambil kendaraan yang SUDAH terbooking aktif pada tanggal tersebut
-    // Satu kendaraan hanya boleh menerima 1 booking per tanggal (rental)
-    const bookedRows = db.prepare(`
-      SELECT assigned_vehicle_id 
-      FROM bookings 
-      WHERE booking_date = ? 
-        AND service_type = 'rental'
-        AND booking_status NOT IN ('cancelled')
-        AND payment_status NOT IN ('failed', 'expired')
-        AND assigned_vehicle_id IS NOT NULL
-    `).all(date) as { assigned_vehicle_id: string }[];
+    const bookedRows = await dbAdapter.all<{ assigned_vehicle_id: string }>(
+      `SELECT assigned_vehicle_id
+       FROM bookings
+       WHERE booking_date = ?
+         AND service_type = 'rental'
+         AND booking_status NOT IN ('cancelled')
+         AND payment_status NOT IN ('failed', 'expired', 'cancelled')
+         AND assigned_vehicle_id IS NOT NULL`,
+      [date]
+    );
 
-    const bookedVehicleIds = new Set(bookedRows.map(b => b.assigned_vehicle_id));
+    const bookedVehicleIds = new Set(bookedRows.map((b) => b.assigned_vehicle_id));
 
-    // Kelompokkan untuk tipe kendaraan VinFast VF e34
-    // Sesuai aturan: JANGAN menampilkan nomor polisi atau identitas kendaraan spesifik ke publik
     const summary: Record<string, { total: number; booked: number; available: number }> = {
-      'VinFast VF e34': { total: 0, booked: 0, available: 0 }
+      'VinFast VF e34': { total: 0, booked: 0, available: 0 },
     };
 
     for (const v of totalVehicles) {
@@ -124,7 +257,7 @@ apiRouter.get('/availability', (req: Request, res: Response) => {
       success: true,
       city,
       date,
-      inventory: summary
+      inventory: summary,
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -132,11 +265,11 @@ apiRouter.get('/availability', (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
-// 3. BOOKING ENGINE (Atomic Locking & QRIS Direct)
+// 3. BOOKING ENGINE: RENTAL & TAXI (Server-Recalculated Price, ArtoPay Ready)
 // -------------------------------------------------------------
 
-apiRouter.post('/bookings/rental', (req: Request, res: Response) => {
-  cleanExpiredBookings();
+apiRouter.post('/bookings/rental', bookingLimiter, async (req: Request, res: Response) => {
+  await cleanExpiredBookings();
 
   const {
     city,
@@ -146,196 +279,386 @@ apiRouter.post('/bookings/rental', (req: Request, res: Response) => {
     durationHours,
     customerName,
     customerPhone,
+    customerEmail,
     passengerCount,
     pickupAddress,
     dropoffAddress,
-    notes
-  } = req.body;
+    notes,
+  } = req.body || {};
 
-  cleanExpiredBookings();
-
-  // Validasi Input Dasar
   if (!city || !date || !vehicleModel || !durationHours || !customerName || !customerPhone || !pickupAddress) {
     return res.status(400).json({ success: false, message: 'Semua data wajib harus diisi lengkap.' });
   }
 
-  // Aturan H-1
   const todayStr = getLocalDateString(0);
   if (date <= todayStr) {
     return res.status(400).json({
       success: false,
-      message: 'Booking rental minimal H-1. Tidak dapat memesan hari ini atau tanggal lampau.'
+      message: 'Booking rental minimal H-1. Tidak dapat memesan hari ini atau tanggal lampau.',
     });
   }
 
-  // Validasi nomor WhatsApp Indonesia
-  const phoneClean = customerPhone.replace(/[\s-]/g, '');
+  const phoneClean = String(customerPhone).replace(/[\s-]/g, '');
   if (!/^(\+62|62|08)[0-9]{8,13}$/.test(phoneClean)) {
     return res.status(400).json({ success: false, message: 'Nomor WhatsApp Indonesia tidak valid.' });
   }
 
-  // Validasi kapasitas maksimal 3 penumpang
   const pCount = Number(passengerCount) || 1;
   if (pCount > 3 || pCount < 1) {
     return res.status(400).json({
       success: false,
-      message: 'Kapasitas kendaraan listrik maksimal 3 penumpang untuk kenyamanan prima.'
+      message: 'Kapasitas kendaraan listrik maksimal 3 penumpang untuk kenyamanan prima.',
     });
   }
 
-  // Dapatkan tarif dari database
-  const pricing = db.prepare(`
-    SELECT price, km_limit 
-    FROM rental_pricing 
-    WHERE vehicle_model = ? AND city = ? AND duration_hours = ? AND is_active = 1
-  `).get(vehicleModel, city, Number(durationHours)) as { price: number; km_limit: number } | undefined;
+  // Authoritative server-side price lookup (NEVER trusts frontend price or unique code)
+  const pricing = await dbAdapter.get<{ price: number; km_limit: number }>(
+    `SELECT price, km_limit
+     FROM rental_pricing
+     WHERE vehicle_model = ? AND city = ? AND duration_hours = ? AND is_active = 1`,
+    [vehicleModel, city, Number(durationHours)]
+  );
 
   if (!pricing) {
     return res.status(400).json({
       success: false,
-      message: `Tarif belum dikonfigurasi untuk ${vehicleModel} di ${city} dengan paket ${durationHours} jam.`
+      message: `Tarif belum dikonfigurasi untuk ${vehicleModel} di ${city} dengan paket ${durationHours} jam.`,
     });
   }
 
-  // Atomic Locking dengan Database Transaction
-  const lockTimeoutMinutes = 15;
-  const expiresAt = new Date(Date.now() + lockTimeoutMinutes * 60 * 1000).toISOString();
-
-  const transaction = db.transaction(() => {
-    // 1. Cari kendaraan yang tersedia untuk model tersebut di wilayah Surabaya / Sidoarjo
-    const availableVehicle = db.prepare(`
-      SELECT v.id, v.dedicated_driver_id, v.city
-      FROM vehicles v
-      WHERE (v.city = ? OR v.city IN ('Surabaya', 'Sidoarjo'))
-        AND v.model = ? 
-        AND v.is_active = 1 
-        AND v.in_maintenance = 0
-        AND v.id NOT IN (
-          SELECT b.assigned_vehicle_id 
-          FROM bookings b
-          WHERE b.booking_date = ? 
-            AND b.service_type = 'rental'
-            AND b.assigned_vehicle_id IS NOT NULL
-            AND b.booking_status NOT IN ('cancelled')
-            AND b.payment_status NOT IN ('failed', 'expired')
-        )
-      ORDER BY (CASE WHEN v.city = ? THEN 0 ELSE 1 END) ASC
-      LIMIT 1
-    `).get(city, vehicleModel, date, city) as { id: string; dedicated_driver_id: string; city: string } | undefined;
-
-    if (!availableVehicle) {
-      throw new Error('Maaf, seluruh armada pada tanggal dan kota yang Anda pilih sudah terpesan. Silakan pilih tanggal lain.');
-    }
-
-    // 2. Generate Booking Number Unik: SJT-YYYYMMDD-XXXX
-    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-    const dateCompact = date.replace(/-/g, '');
-    const bookingNumber = `SJT-${dateCompact}-${randomSuffix}`;
-    const bookingId = `BKG-${crypto.randomUUID()}`;
-
-    // 3. Kode Unik Pembayaran (maks. Rp300, mengutamakan hingga Rp200)
-    const uniqueCode = Number(req.body.uniqueCode) || (Math.random() < 0.7 ? Math.floor(101 + Math.random() * 99) : Math.floor(201 + Math.random() * 98));
-    const totalAmount = pricing.price + uniqueCode;
-
-    // 4. Simulasikan URL Payment Gateway
-    const paymentUrl = `/payment/${bookingNumber}`;
-
-    // 5. Masukkan ke database dengan status pending_payment dan kunci unit
-    db.prepare(`
-      INSERT INTO bookings (
-        id, booking_number, service_type, city, booking_date, booking_time,
-        vehicle_model, duration_hours, km_limit, assigned_vehicle_id,
-        pickup_address, dropoff_address, customer_name, customer_phone,
-        passenger_count, notes, total_amount, unique_code, payment_status,
-        booking_status, assigned_driver_id, expires_at
-      ) VALUES (
-        ?, ?, 'rental', ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?, 'pending',
-        'pending_payment', ?, ?
-      )
-    `).run(
-      bookingId,
-      bookingNumber,
-      city,
-      date,
-      time || '08:00',
-      vehicleModel,
-      Number(durationHours),
-      pricing.km_limit,
-      availableVehicle.id,
-      pickupAddress,
-      dropoffAddress || '-',
-      customerName,
-      phoneClean,
-      pCount,
-      notes || '',
-      totalAmount,
-      uniqueCode,
-      availableVehicle.dedicated_driver_id || null,
-      expiresAt
-    );
-
-    return {
-      bookingId,
-      bookingNumber,
-      basePrice: pricing.price,
-      uniqueCode,
-      totalAmount,
-      amount: totalAmount,
-      expiresAt,
-      paymentUrl
-    };
-  });
+  const lockTimeoutMinutes = await getPaymentTimeoutMinutes();
+  const expiresAtDate = new Date(Date.now() + lockTimeoutMinutes * 60 * 1000);
+  const expiresAt = expiresAtDate.toISOString();
 
   try {
-    const result = transaction();
-    res.json({
+    const result = await dbTransaction(async (tx) => {
+      // Ensure expired locks are cleared inside transaction
+      const nowIso = new Date().toISOString();
+      await tx.run(
+        `UPDATE bookings
+         SET payment_status = 'expired', booking_status = 'cancelled', updated_at = ?
+         WHERE payment_status = 'pending'
+           AND COALESCE(payment_expires_at, expires_at) IS NOT NULL
+           AND COALESCE(payment_expires_at, expires_at) < ?`,
+        [nowIso, nowIso]
+      );
+
+      const availableVehicle = await tx.get<{ id: string; dedicated_driver_id: string | null; city: string }>(
+        `SELECT v.id, v.dedicated_driver_id, v.city
+         FROM vehicles v
+         WHERE (v.city = ? OR v.city IN ('Surabaya', 'Sidoarjo'))
+           AND v.model = ?
+           AND v.is_active = 1
+           AND v.in_maintenance = 0
+           AND v.id NOT IN (
+             SELECT b.assigned_vehicle_id
+             FROM bookings b
+             WHERE b.booking_date = ?
+               AND b.service_type = 'rental'
+               AND b.assigned_vehicle_id IS NOT NULL
+               AND b.booking_status NOT IN ('cancelled')
+               AND b.payment_status NOT IN ('failed', 'expired', 'cancelled')
+           )
+         ORDER BY (CASE WHEN v.city = ? THEN 0 ELSE 1 END) ASC
+         LIMIT 1`,
+        [city, vehicleModel, date, city]
+      );
+
+      if (!availableVehicle) {
+        throw new Error(
+          'Maaf, seluruh armada pada tanggal dan kota yang Anda pilih sudah terpesan. Silakan pilih tanggal lain.'
+        );
+      }
+
+      const randomSuffix = crypto.randomInt(1000, 9999);
+      const dateCompact = String(date).replace(/-/g, '');
+      const bookingNumber = `SJT-${dateCompact}-${randomSuffix}`;
+      const bookingId = `BKG-${crypto.randomUUID()}`;
+      const bookingAccessToken = crypto.randomBytes(24).toString('hex');
+
+      // Exact official package price — NO unique code added!
+      const totalAmount = Number(pricing.price);
+
+      await tx.run(
+        `INSERT INTO bookings (
+          id, booking_number, service_type, city, booking_date, booking_time,
+          vehicle_model, duration_hours, km_limit, assigned_vehicle_id,
+          pickup_address, dropoff_address, customer_name, customer_phone, customer_email,
+          passenger_count, notes, total_amount, unique_code,
+          payment_provider, payment_reference, payment_status,
+          booking_status, assigned_driver_id, expires_at, payment_expires_at,
+          webhook_status, payment_attempt_count, booking_access_token
+        ) VALUES (
+          ?, ?, 'rental', ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, 0,
+          'artopay', ?, 'pending',
+          'pending_payment', ?, ?, ?,
+          'waiting', 0, ?
+        )`,
+        [
+          bookingId,
+          bookingNumber,
+          city,
+          date,
+          time || '08:00',
+          vehicleModel,
+          Number(durationHours),
+          pricing.km_limit,
+          availableVehicle.id,
+          String(pickupAddress).trim(),
+          String(dropoffAddress || '-').trim(),
+          String(customerName).trim(),
+          phoneClean,
+          customerEmail ? String(customerEmail).trim() : '',
+          pCount,
+          notes ? String(notes).trim() : '',
+          totalAmount,
+          bookingNumber,
+          availableVehicle.dedicated_driver_id || null,
+          expiresAt,
+          expiresAt,
+          bookingAccessToken,
+        ]
+      );
+
+      return {
+        bookingId,
+        bookingNumber,
+        serviceType: 'rental',
+        basePrice: totalAmount,
+        totalAmount,
+        amount: totalAmount,
+        paymentProvider: 'artopay',
+        paymentStatus: 'pending',
+        bookingStatus: 'pending_payment',
+        expiresAt,
+        paymentExpiresAt: expiresAt,
+        bookingAccessToken,
+      };
+    });
+
+    res.status(201).json({
       success: true,
-      message: 'Booking sementara berhasil dibuat. Silakan selesaikan pembayaran.',
-      data: result
+      message: 'Booking rental berhasil dibuat. Silakan lanjutkan pembayaran melalui ArtoPay Payment Link.',
+      data: result,
     });
   } catch (error: any) {
     res.status(409).json({ success: false, message: error.message });
   }
 });
 
+// Taxi Electric Booking Engine (Unified ArtoPay Payment Link & Consistent Expiry)
+apiRouter.post('/bookings/taxi', bookingLimiter, async (req: Request, res: Response) => {
+  await cleanExpiredBookings();
+
+  const {
+    city,
+    date,
+    time,
+    customerName,
+    customerPhone,
+    customerEmail,
+    passengerCount,
+    pickupAddress,
+    dropoffAddress,
+    pickupLat,
+    pickupLng,
+    dropoffLat,
+    dropoffLng,
+    distanceKm,
+    notes,
+  } = req.body || {};
+
+  if (!city || !customerName || !customerPhone || !pickupAddress || !dropoffAddress) {
+    return res.status(400).json({
+      success: false,
+      message: 'Kota, nama, WhatsApp, alamat jemput, dan alamat tujuan wajib diisi.',
+    });
+  }
+
+  const phoneClean = String(customerPhone).replace(/[\s-]/g, '');
+  if (!/^(\+62|62|08)[0-9]{8,13}$/.test(phoneClean)) {
+    return res.status(400).json({ success: false, message: 'Nomor WhatsApp Indonesia tidak valid.' });
+  }
+
+  const pCount = Number(passengerCount) || 1;
+  if (pCount > 3 || pCount < 1) {
+    return res.status(400).json({ success: false, message: 'Kapasitas taksi listrik maksimal 3 penumpang.' });
+  }
+
+  // Server-side distance & authoritative fare calculation (NEVER trusts frontend total)
+  let computedDist = Number(distanceKm);
+  if (
+    Number.isFinite(Number(pickupLat)) &&
+    Number.isFinite(Number(pickupLng)) &&
+    Number.isFinite(Number(dropoffLat)) &&
+    Number.isFinite(Number(dropoffLng))
+  ) {
+    computedDist = haversineDistanceKm(
+      Number(pickupLat),
+      Number(pickupLng),
+      Number(dropoffLat),
+      Number(dropoffLng)
+    );
+  }
+  if (!Number.isFinite(computedDist) || computedDist <= 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'Jarak tempuh atau koordinat penjemputan dan tujuan wajib valid.',
+    });
+  }
+
+  const fare = calculateAuthoritativeTaxiFare(computedDist);
+  const bookingDate = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : getLocalDateString(0);
+  const bookingTime = time || '08:00';
+
+  const lockTimeoutMinutes = await getPaymentTimeoutMinutes();
+  const expiresAt = new Date(Date.now() + lockTimeoutMinutes * 60 * 1000).toISOString();
+
+  try {
+    const result = await dbTransaction(async (tx) => {
+      const assignedVehicle = await tx.get<{ id: string; model: string; dedicated_driver_id: string | null }>(
+        `SELECT id, model, dedicated_driver_id
+         FROM vehicles
+         WHERE (city = ? OR city IN ('Surabaya', 'Sidoarjo'))
+           AND is_active = 1
+           AND in_maintenance = 0
+         ORDER BY (CASE WHEN city = ? THEN 0 ELSE 1 END) ASC
+         LIMIT 1`,
+        [city, city]
+      );
+
+      const randomSuffix = crypto.randomInt(1000, 9999);
+      const dateCompact = bookingDate.replace(/-/g, '');
+      const bookingNumber = `TXI-${dateCompact}-${randomSuffix}`;
+      const bookingId = `BKG-${crypto.randomUUID()}`;
+      const bookingAccessToken = crypto.randomBytes(24).toString('hex');
+
+      await tx.run(
+        `INSERT INTO bookings (
+          id, booking_number, service_type, city, booking_date, booking_time,
+          vehicle_model, assigned_vehicle_id,
+          pickup_address, dropoff_address, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, distance_km,
+          customer_name, customer_phone, customer_email, passenger_count, notes,
+          total_amount, unique_code, payment_provider, payment_reference, payment_status,
+          booking_status, assigned_driver_id, expires_at, payment_expires_at,
+          webhook_status, payment_attempt_count, booking_access_token
+        ) VALUES (
+          ?, ?, 'taxi', ?, ?, ?,
+          ?, ?,
+          ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, 0, 'artopay', ?, 'pending',
+          'pending_payment', ?, ?, ?,
+          'waiting', 0, ?
+        )`,
+        [
+          bookingId,
+          bookingNumber,
+          city,
+          bookingDate,
+          bookingTime,
+          assignedVehicle?.model || 'VinFast VF e34',
+          assignedVehicle?.id || null,
+          String(pickupAddress).trim(),
+          String(dropoffAddress).trim(),
+          Number.isFinite(Number(pickupLat)) ? Number(pickupLat) : null,
+          Number.isFinite(Number(pickupLng)) ? Number(pickupLng) : null,
+          Number.isFinite(Number(dropoffLat)) ? Number(dropoffLat) : null,
+          Number.isFinite(Number(dropoffLng)) ? Number(dropoffLng) : null,
+          fare.distanceKm,
+          String(customerName).trim(),
+          phoneClean,
+          customerEmail ? String(customerEmail).trim() : '',
+          pCount,
+          notes ? String(notes).trim() : '',
+          fare.totalAmount,
+          bookingNumber,
+          assignedVehicle?.dedicated_driver_id || null,
+          expiresAt,
+          expiresAt,
+          bookingAccessToken,
+        ]
+      );
+
+      return {
+        bookingId,
+        bookingNumber,
+        serviceType: 'taxi',
+        distanceKm: fare.distanceKm,
+        basePrice: fare.totalAmount,
+        totalAmount: fare.totalAmount,
+        amount: fare.totalAmount,
+        paymentProvider: 'artopay',
+        paymentStatus: 'pending',
+        bookingStatus: 'pending_payment',
+        expiresAt,
+        paymentExpiresAt: expiresAt,
+        bookingAccessToken,
+      };
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'Booking taksi listrik berhasil dibuat. Silakan selesaikan pembayaran melalui ArtoPay Payment Link.',
+      data: result,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // -------------------------------------------------------------
-// 4. QRIS PAYMENT VERIFICATION & ENGINE
+// 4. ARTOPAY PAYMENT LINK ENGINE (CHECKOUT, CREATE/REGENERATE, STATUS)
 // -------------------------------------------------------------
 
-// Ambil status & data checkout untuk layar pembayaran
-apiRouter.get('/payment/:bookingNumber', (req: Request, res: Response) => {
-  cleanExpiredBookings();
+// Ambil status & data checkout untuk layar pembayaran & E-Receipt
+apiRouter.get('/payment/:bookingNumber', paymentLimiter, async (req: Request, res: Response) => {
+  await cleanExpiredBookings();
   const { bookingNumber } = req.params;
 
   try {
-    const booking = db.prepare(`
-      SELECT b.*, 
-             v.model as vehicle_model_name,
-             p.price as official_price
-      FROM bookings b
-      LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
-      LEFT JOIN rental_pricing p ON (p.vehicle_model = b.vehicle_model AND p.city = b.city AND p.duration_hours = b.duration_hours)
-      WHERE b.booking_number = ?
-    `).get(bookingNumber) as any;
+    const booking = await dbAdapter.get<any>(
+      `SELECT b.*,
+              v.model as vehicle_model_name,
+              p.price as official_price
+       FROM bookings b
+       LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
+       LEFT JOIN rental_pricing p ON (p.vehicle_model = b.vehicle_model AND p.city = b.city AND p.duration_hours = b.duration_hours)
+       WHERE b.booking_number = ?`,
+      [bookingNumber]
+    );
 
     if (!booking) {
       return res.status(404).json({ success: false, message: 'Nomor pesanan tidak ditemukan.' });
     }
 
-    // Hitung sisa waktu kadaluarsa (jika pending)
+    const effectiveExpiresAt = booking.payment_expires_at || booking.expires_at;
     let secondsLeft = 0;
-    if (booking.expires_at && booking.payment_status === 'pending') {
-      const exp = new Date(booking.expires_at).getTime();
-      const diff = Math.floor((exp - Date.now()) / 1000);
-      secondsLeft = Math.max(0, diff);
+    if (effectiveExpiresAt && booking.payment_status === 'pending') {
+      const exp = new Date(effectiveExpiresAt).getTime();
+      secondsLeft = Math.max(0, Math.floor((exp - Date.now()) / 1000));
     }
 
-    // Ambil gambar QRIS aktif dari database (gambar asli yang diupload)
-    const qrisRow = db.prepare("SELECT value FROM system_settings WHERE key = 'qris_image_url'").get() as { value: string } | undefined;
-    const qrisImageUrl = qrisRow?.value || '/assets/qris-official.jpeg';
+    const isLegacyManual = booking.payment_provider === 'manual_qris';
+    const isVerifiedPaid = booking.payment_status === 'paid';
+    const isExpired =
+      booking.payment_status === 'expired' ||
+      (booking.payment_status === 'pending' && Boolean(effectiveExpiresAt) && secondsLeft <= 0);
+    const isFailed = booking.payment_status === 'failed';
+
+    // Only expose safe ArtoPay payment URL
+    const safePaymentUrl =
+      booking.payment_url && isSafeArtoPayUrl(booking.payment_url) ? booking.payment_url : null;
+
+    // Can regenerate payment link if failed or expired (and schedule is still valid)
+    const todayStr = getLocalDateString(0);
+    const scheduleStillValid =
+      booking.service_type === 'taxi' ? true : Boolean(booking.booking_date && booking.booking_date > todayStr);
+    const canRegenerateLink =
+      !isVerifiedPaid && !isLegacyManual && (isExpired || isFailed) && scheduleStillValid;
 
     res.json({
       success: true,
@@ -345,7 +668,7 @@ apiRouter.get('/payment/:bookingNumber', (req: Request, res: Response) => {
         city: booking.city,
         bookingDate: booking.booking_date,
         bookingTime: booking.booking_time,
-        vehicleModel: booking.vehicle_model,
+        vehicleModel: booking.vehicle_model || booking.vehicle_model_name || 'VinFast VF e34',
         durationHours: booking.duration_hours,
         kmLimit: booking.km_limit,
         pickupAddress: booking.pickup_address,
@@ -354,168 +677,735 @@ apiRouter.get('/payment/:bookingNumber', (req: Request, res: Response) => {
         customerName: booking.customer_name,
         customerPhone: booking.customer_phone,
         totalAmount: booking.total_amount,
-        basePrice: (booking.total_amount - (booking.unique_code || 0)) || booking.official_price || booking.total_amount,
-        uniqueCode: booking.unique_code || 0,
-        paymentMethod: booking.payment_method || 'QRIS',
-        paidAt: booking.paid_at,
-        adminConfirmedAt: booking.admin_confirmed_at,
-        adminNotes: booking.admin_notes || null,
-        proofImageUrl: booking.proof_image_url || null,
-        qrisImageUrl,
-        paymentStatus: booking.payment_status,
+        basePrice: isLegacyManual
+          ? booking.total_amount - (booking.unique_code || 0)
+          : booking.total_amount,
+        uniqueCode: isLegacyManual ? booking.unique_code || 0 : 0,
+        paymentProvider: booking.payment_provider || 'artopay',
+        paymentLinkId: booking.payment_link_id || null,
+        paymentUrl: booking.payment_status === 'pending' && !isExpired ? safePaymentUrl : null,
+        paymentReference: booking.payment_reference || booking.booking_number,
+        paymentMethod: booking.payment_method || null,
+        providerTransactionId: booking.provider_transaction_id || booking.transaction_ref || null,
+        paidAt: booking.payment_paid_at || booking.paid_at || null,
+        paymentPaidAt: booking.payment_paid_at || booking.paid_at || null,
+        paymentStatus: isExpired && booking.payment_status === 'pending' ? 'expired' : booking.payment_status,
         bookingStatus: booking.booking_status,
-        expiresAt: booking.expires_at,
+        webhookStatus: booking.webhook_status || 'waiting',
+        expiresAt: effectiveExpiresAt || null,
+        paymentExpiresAt: effectiveExpiresAt || null,
         secondsLeft,
-        isExpired: booking.payment_status === 'expired' || (secondsLeft <= 0 && booking.payment_status === 'pending')
-      }
+        isExpired,
+        isFailed,
+        isVerifiedPaid,
+        receiptEligible: isVerifiedPaid,
+        canRegenerateLink,
+        gatewayConfigured: getArtoPayStatusSummary().ready,
+      },
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Verifikasi / Eksekusi Pengunggahan Bukti Pembayaran QRIS dari Pelanggan
-apiRouter.post('/payment/process', (req: Request, res: Response) => {
-  const { bookingNumber, paymentMethod, transactionRef, proofImage } = req.body;
-
-  if (!bookingNumber) {
-    return res.status(400).json({ success: false, message: 'Nomor booking wajib disertakan.' });
-  }
+// Buat atau ambil ArtoPay Payment Link resmi (mendukung regenerasi jika failed/expired tanpa duplikasi booking)
+apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (req: Request, res: Response) => {
+  await cleanExpiredBookings();
+  const { bookingNumber } = req.params;
+  const headerToken = (req.headers['x-booking-token'] as string) || req.body?.bookingAccessToken || '';
+  const verifyPhone = (req.body?.customerPhone as string) || '';
+  const forceRegenerate = Boolean(req.body?.regenerate);
 
   try {
-    const booking = db.prepare('SELECT * FROM bookings WHERE booking_number = ?').get(bookingNumber) as any;
-    if (!booking) {
-      return res.status(404).json({ success: false, message: 'Pesanan tidak ditemukan.' });
+    const existing = await dbAdapter.get<any>(
+      `SELECT * FROM bookings WHERE booking_number = ?`,
+      [bookingNumber]
+    );
+
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Nomor booking tidak ditemukan.' });
     }
 
-    if (booking.payment_status === 'expired' || booking.booking_status === 'cancelled') {
-      return res.status(400).json({ success: false, message: 'Sesi pembayaran ini telah kedaluwarsa. Silakan lakukan pemesanan ulang.' });
+    // Ownership verification: require either valid booking_access_token OR matching customer_phone
+    if (existing.booking_access_token) {
+      const tokenMatches = headerToken && safeStringEqual(headerToken, existing.booking_access_token);
+      const phoneMatches =
+        verifyPhone && normalizePhone(verifyPhone) === normalizePhone(existing.customer_phone);
+
+      if (!tokenMatches && !phoneMatches) {
+        return res.status(403).json({
+          success: false,
+          message: 'Verifikasi kepemilikan pesanan diperlukan. Pastikan nomor WhatsApp pemesan sesuai.',
+        });
+      }
     }
 
-    const now = new Date().toISOString();
-    const qrisTrxId = transactionRef || `QRIS-${Date.now()}-${booking.unique_code || Math.floor(100 + Math.random() * 899)}`;
+    // Never create a new Payment Link for an already paid booking!
+    if (existing.payment_status === 'paid') {
+      return res.status(400).json({
+        success: false,
+        message: 'Pesanan ini sudah lunas dan terverifikasi. Tidak perlu membuat link pembayaran baru.',
+      });
+    }
 
-    // Jika admin sudah mengonfirmasi sebelumnya, pertahankan status 'paid' & 'confirmed'
-    const newPaymentStatus = booking.admin_confirmed_at ? 'paid' : 'waiting_verification';
-    const newBookingStatus = booking.admin_confirmed_at ? 'confirmed' : 'waiting_admin_confirmation';
+    // If an active, unexpired ArtoPay Payment Link already exists and regenerate is not forced, reuse it
+    const currentExpStr = existing.payment_expires_at || existing.expires_at;
+    const isStillUnexpired =
+      currentExpStr && new Date(currentExpStr).getTime() > Date.now() + 30_000;
 
-    // Update pembayaran & booking status secara atomik
-    db.prepare(`
-      UPDATE bookings 
-      SET payment_status = ?,
-          payment_method = ?,
-          transaction_ref = ?,
-          proof_image_url = COALESCE(?, proof_image_url),
-          booking_status = ?,
-          paid_at = COALESCE(paid_at, ?),
-          updated_at = ?
-      WHERE booking_number = ?
-    `).run(newPaymentStatus, paymentMethod || 'QRIS', qrisTrxId, proofImage || null, newBookingStatus, now, now, bookingNumber);
+    if (
+      !forceRegenerate &&
+      existing.payment_status === 'pending' &&
+      existing.payment_url &&
+      isSafeArtoPayUrl(existing.payment_url) &&
+      isStillUnexpired
+    ) {
+      return res.json({
+        success: true,
+        reused: true,
+        data: {
+          bookingNumber: existing.booking_number,
+          paymentLinkId: existing.payment_link_id,
+          paymentUrl: existing.payment_url,
+          referenceCode: existing.payment_reference || existing.booking_number,
+          expiresAt: currentExpStr,
+          totalAmount: existing.total_amount,
+        },
+      });
+    }
 
-    // Catat log audit
-    db.prepare(`
-      INSERT INTO audit_logs (id, actor, action, details)
-      VALUES (?, ?, ?, ?)
-    `).run(
-      `LOG-${crypto.randomUUID()}`,
-      'Pelanggan QRIS',
-      'PROOF_SUBMITTED',
-      `Booking ${bookingNumber} telah mengunggah bukti bayar QRIS Rp${booking.total_amount.toLocaleString('id-ID')} (Kode Unik: ${booking.unique_code}), menunggu konfirmasi manual admin`
+    // Validate schedule & re-lock vehicle atomically if booking was expired/failed/cancelled
+    const timeoutMinutes = await getPaymentTimeoutMinutes();
+    const newExpiresAtDate = new Date(Date.now() + timeoutMinutes * 60 * 1000);
+    const newExpiresAtIso = newExpiresAtDate.toISOString();
+    const nextAttempt = Number(existing.payment_attempt_count || 0) + 1;
+    const nextReferenceCode =
+      nextAttempt === 1 ? existing.booking_number : `${existing.booking_number}-A${nextAttempt}`;
+
+    // Validate H-1 rule for rental regeneration
+    if (existing.service_type === 'rental') {
+      const todayStr = getLocalDateString(0);
+      if (!existing.booking_date || existing.booking_date <= todayStr) {
+        return res.status(400).json({
+          success: false,
+          message: 'Jadwal pemesanan rental sudah melewati batas H-1. Silakan buat pemesanan untuk tanggal baru.',
+        });
+      }
+    }
+
+    // Re-check vehicle availability if booking had released its lock (expired/failed/cancelled)
+    let lockedVehicleId = existing.assigned_vehicle_id;
+    let lockedDriverId = existing.assigned_driver_id;
+
+    if (
+      existing.service_type === 'rental' &&
+      (existing.payment_status !== 'pending' || existing.booking_status === 'cancelled')
+    ) {
+      const relocked = await dbTransaction(async (tx) => {
+        // Check if original vehicle or another same-model vehicle is available
+        const candidate = await tx.get<{ id: string; dedicated_driver_id: string | null }>(
+          `SELECT v.id, v.dedicated_driver_id
+           FROM vehicles v
+           WHERE (v.city = ? OR v.city IN ('Surabaya', 'Sidoarjo'))
+             AND v.model = ?
+             AND v.is_active = 1
+             AND v.in_maintenance = 0
+             AND v.id NOT IN (
+               SELECT b.assigned_vehicle_id
+               FROM bookings b
+               WHERE b.booking_date = ?
+                 AND b.service_type = 'rental'
+                 AND b.id <> ?
+                 AND b.assigned_vehicle_id IS NOT NULL
+                 AND b.booking_status NOT IN ('cancelled')
+                 AND b.payment_status NOT IN ('failed', 'expired', 'cancelled')
+             )
+           ORDER BY (CASE WHEN v.id = ? THEN 0 WHEN v.city = ? THEN 1 ELSE 2 END) ASC
+           LIMIT 1`,
+          [
+            existing.city,
+            existing.vehicle_model || 'VinFast VF e34',
+            existing.booking_date,
+            existing.id,
+            existing.assigned_vehicle_id || '',
+            existing.city,
+          ]
+        );
+
+        if (!candidate) {
+          throw new Error(
+            'Slot armada pada tanggal tersebut sudah diambil pelanggan lain setelah pembayaran kedaluwarsa. Silakan buat pemesanan baru di tanggal lain.'
+          );
+        }
+
+        await tx.run(
+          `UPDATE bookings
+           SET assigned_vehicle_id = ?,
+               assigned_driver_id = COALESCE(?, assigned_driver_id),
+               payment_status = 'pending',
+               booking_status = 'pending_payment',
+               expires_at = ?,
+               payment_expires_at = ?,
+               updated_at = ?
+           WHERE id = ? AND payment_status <> 'paid'`,
+          [
+            candidate.id,
+            candidate.dedicated_driver_id,
+            newExpiresAtIso,
+            newExpiresAtIso,
+            new Date().toISOString(),
+            existing.id,
+          ]
+        );
+
+        return candidate;
+      });
+
+      lockedVehicleId = relocked.id;
+      lockedDriverId = relocked.dedicated_driver_id || lockedDriverId;
+    }
+
+    // Cancel old unpaid payment link in ArtoPay if regenerating
+    if (existing.payment_link_id && forceRegenerate) {
+      await cancelArtoPayPaymentLink(existing.payment_link_id);
+    }
+
+    // Build clear payment description
+    const description =
+      existing.service_type === 'taxi'
+        ? `Taksi Listrik ${existing.city} (${existing.distance_km || '-'} km) - ${existing.booking_number}`
+        : `Rental ${existing.vehicle_model || 'VinFast VF e34'} ${existing.duration_hours || 3} Jam (${existing.city}, ${existing.booking_date}) - ${existing.booking_number}`;
+
+    // Create official ArtoPay Payment Link using server-stored total_amount (NEVER client price)
+    const linkResult = await createArtoPayPaymentLink({
+      referenceCode: nextReferenceCode,
+      total: Number(existing.total_amount),
+      description,
+      customerName: existing.customer_name,
+      customerPhone: existing.customer_phone,
+      customerEmail: existing.customer_email || '',
+      customerId: `CUST-${normalizePhone(existing.customer_phone)}`,
+      expiresAt: newExpiresAtDate,
+    });
+
+    const nowIso = new Date().toISOString();
+    await dbAdapter.run(
+      `UPDATE bookings
+       SET payment_provider = 'artopay',
+           payment_link_id = ?,
+           payment_url = ?,
+           payment_reference = ?,
+           payment_status = 'pending',
+           booking_status = 'pending_payment',
+           expires_at = ?,
+           payment_expires_at = ?,
+           payment_attempt_count = ?,
+           webhook_status = 'waiting',
+           updated_at = ?
+       WHERE id = ? AND payment_status <> 'paid'`,
+      [
+        linkResult.paymentLinkId,
+        linkResult.paymentUrl,
+        linkResult.referenceCode,
+        linkResult.expiresAtIso,
+        linkResult.expiresAtIso,
+        nextAttempt,
+        nowIso,
+        existing.id,
+      ]
+    );
+
+    await dbAdapter.run(
+      `INSERT INTO audit_logs (id, actor, action, details) VALUES (?, ?, ?, ?)`,
+      [
+        `LOG-${crypto.randomUUID()}`,
+        'ArtoPay Engine',
+        'PAYMENT_LINK_CREATED',
+        `Payment Link ${linkResult.paymentLinkId} (Ref: ${linkResult.referenceCode}) dibuat untuk booking ${existing.booking_number} nominal Rp${Number(existing.total_amount).toLocaleString('id-ID')} (Unit: ${lockedVehicleId || '-'})`,
+      ]
     );
 
     res.json({
       success: true,
-      message: 'Bukti pembayaran berhasil dikirim. Pembayaran Anda sedang menunggu konfirmasi manual oleh admin.',
+      reused: false,
       data: {
-        bookingNumber,
-        status: newBookingStatus,
-        paymentStatus: newPaymentStatus,
-        paidAt: now,
-        transactionId: qrisTrxId
-      }
+        bookingNumber: existing.booking_number,
+        paymentLinkId: linkResult.paymentLinkId,
+        paymentUrl: linkResult.paymentUrl,
+        referenceCode: linkResult.referenceCode,
+        expiresAt: linkResult.expiresAtIso,
+        totalAmount: Number(existing.total_amount),
+      },
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-});
-
-// Upload Bukti Pembayaran Transfer / QRIS dari Pelanggan
-apiRouter.post('/payment/upload-proof', (req: Request, res: Response) => {
-  const { bookingNumber, proofImage } = req.body;
-
-  if (!bookingNumber || !proofImage) {
-    return res.status(400).json({ success: false, message: 'Nomor booking dan gambar bukti transfer wajib diisi.' });
-  }
-
-  try {
-    const booking = db.prepare('SELECT id FROM bookings WHERE booking_number = ?').get(bookingNumber);
-    if (!booking) {
-      return res.status(404).json({ success: false, message: 'Pesanan tidak ditemukan.' });
+    if (error instanceof ArtoPayError) {
+      return res.status(error.httpStatus).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
     }
-
-    const now = new Date().toISOString();
-    db.prepare(`
-      UPDATE bookings 
-      SET proof_image_url = ?, 
-          updated_at = ?
-      WHERE booking_number = ?
-    `).run(proofImage, now, bookingNumber);
-
-    res.json({ success: true, message: 'Bukti transfer berhasil diunggah.' });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(409).json({ success: false, message: error.message || 'Gagal membuat link pembayaran ArtoPay.' });
   }
 });
 
-// Upload / Update Gambar QRIS Toko Resmi (Bisa diakses dari UI checkout & Admin)
-apiRouter.post('/settings/upload-qris', (req: Request, res: Response) => {
-  const { qrisImage } = req.body;
-
-  if (!qrisImage) {
-    return res.status(400).json({ success: false, message: 'Gambar QRIS wajib disertakan.' });
-  }
-
-  try {
-    const now = new Date().toISOString();
-    db.prepare(`
-      INSERT INTO system_settings (key, value, updated_at) 
-      VALUES ('qris_image_url', ?, ?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-    `).run(qrisImage, now);
-
-    res.json({
-      success: true,
-      message: 'Gambar QRIS resmi berhasil diperbarui.',
-      qrisImageUrl: qrisImage
-    });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-});
-
-// -------------------------------------------------------------
-// 6. CUSTOMER TRACKING (Driver & Plate Info Disclosed Only When Ready)
-// -------------------------------------------------------------
-
-apiRouter.get('/bookings/track/:bookingNumber', (req: Request, res: Response) => {
+// Sync status read-only check (does NOT blindly mark paid; verifies against ArtoPay API only for EXPIRED/CANCELLED sync; PAID remains webhook-authoritative!)
+apiRouter.get('/payments/:bookingNumber/status', paymentLimiter, async (req: Request, res: Response) => {
+  await cleanExpiredBookings();
   const { bookingNumber } = req.params;
 
   try {
-    const booking = db.prepare(`
-      SELECT b.*,
-             v.model as vehicle_model_name,
-             v.plate_number as real_plate_number,
-             COALESCE(v.driver_name, d.name, 'Driver Sawah Jaya Trans') as driver_name,
-             COALESCE(v.driver_phone, d.phone, '081234567890') as driver_phone
-      FROM bookings b
-      LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
-      LEFT JOIN drivers d ON b.assigned_driver_id = d.id
-      WHERE b.booking_number = ?
-    `).get(bookingNumber) as any;
+    const booking = await dbAdapter.get<any>(
+      `SELECT booking_number, payment_status, booking_status, payment_link_id, payment_url,
+              payment_reference, payment_method, provider_transaction_id, payment_paid_at,
+              paid_at, payment_expires_at, expires_at, webhook_status, total_amount
+       FROM bookings
+       WHERE booking_number = ?`,
+      [bookingNumber]
+    );
+
+    if (!booking) {
+      return res.status(404).json({ success: false, message: 'Booking tidak ditemukan.' });
+    }
+
+    // Optional live check if still pending and payment_link_id exists to detect EXPIRED/CANCELLED promptly
+    // IMPORTANT: Never flip to 'paid' here; 'paid' is ONLY set by verified HMAC-SHA256 webhook!
+    let providerStatus: string | null = null;
+    if (booking.payment_status === 'pending' && booking.payment_link_id && getArtoPayStatusSummary().ready) {
+      try {
+        const detail = await getArtoPayPaymentLinkDetail(booking.payment_link_id);
+        providerStatus = detail.status;
+        if (detail.status === 'EXPIRED' || detail.status === 'CANCELLED') {
+          const nowIso = new Date().toISOString();
+          await dbAdapter.run(
+            `UPDATE bookings
+             SET payment_status = 'expired',
+                 booking_status = 'cancelled',
+                 updated_at = ?
+             WHERE booking_number = ? AND payment_status = 'pending'`,
+            [nowIso, bookingNumber]
+          );
+          booking.payment_status = 'expired';
+          booking.booking_status = 'cancelled';
+        }
+      } catch {
+        // Non-fatal network notice during status poll
+      }
+    }
+
+    res.json({
+      success: true,
+      data: {
+        bookingNumber: booking.booking_number,
+        paymentStatus: booking.payment_status,
+        bookingStatus: booking.booking_status,
+        providerTransactionId: booking.provider_transaction_id || null,
+        paymentMethod: booking.payment_method || null,
+        paidAt: booking.payment_paid_at || booking.paid_at || null,
+        expiresAt: booking.payment_expires_at || booking.expires_at || null,
+        webhookStatus: booking.webhook_status || 'waiting',
+        totalAmount: booking.total_amount,
+        providerLinkStatus: providerStatus,
+        receiptEligible: booking.payment_status === 'paid',
+      },
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// -------------------------------------------------------------
+// 5. ARTOPAY WEBHOOK CALLBACK ENDPOINT (HMAC-SHA256 VERIFIED)
+// -------------------------------------------------------------
+
+apiRouter.post('/webhooks/artopay', webhookLimiter, async (req: Request, res: Response) => {
+  const nowIso = new Date().toISOString();
+  const signatureHeader = (req.headers['x-signature'] as string) || '';
+  const callbackIdHeader = ((req.headers['x-callback-id'] as string) || '').trim();
+  const timestampHeader = ((req.headers['x-timestamp'] as string) || '').trim();
+
+  // Extract raw unmodified bytes for strict HMAC-SHA256 verification
+  let rawBody: Buffer;
+  if (Buffer.isBuffer(req.body)) {
+    rawBody = req.body;
+  } else if (Buffer.isBuffer((req as any).rawBody)) {
+    rawBody = (req as any).rawBody;
+  } else if (typeof req.body === 'string') {
+    rawBody = Buffer.from(req.body, 'utf8');
+  } else {
+    rawBody = Buffer.alloc(0);
+  }
+
+  const rawPayloadText = rawBody.toString('utf8');
+  const headersSummary = JSON.stringify({
+    'x-callback-id': callbackIdHeader || null,
+    'x-timestamp': timestampHeader || null,
+    'has-signature': Boolean(signatureHeader),
+    'content-type': req.headers['content-type'] || null,
+  });
+
+  // 1. Verify HMAC-SHA256 signature on raw body BEFORE parsing JSON
+  const isSignatureValid = verifyArtoPayWebhookSignature(rawBody, signatureHeader);
+  if (!isSignatureValid) {
+    await dbAdapter.run(
+      `INSERT INTO payment_callbacks (
+        id, callback_id, provider, signature_valid, processing_status, raw_payload, headers_summary, received_at
+      ) VALUES (?, ?, 'artopay', 0, 'invalid_signature', ?, ?, ?)`,
+      [
+        `CB-${crypto.randomUUID()}`,
+        callbackIdHeader ? `INVALID-${callbackIdHeader}-${Date.now()}` : null,
+        rawPayloadText.slice(0, 8000),
+        headersSummary,
+        nowIso,
+      ]
+    );
+
+    await dbAdapter.run(
+      `INSERT INTO audit_logs (id, actor, action, details) VALUES (?, ?, ?, ?)`,
+      [
+        `LOG-${crypto.randomUUID()}`,
+        'ArtoPay Webhook',
+        'WEBHOOK_INVALID_SIGNATURE',
+        `Callback ditolak (401): X-Signature tidak valid. X-Callback-Id=${callbackIdHeader || '-'}`,
+      ]
+    );
+
+    return res.status(401).json({
+      success: false,
+      message: 'Unauthorized: invalid X-Signature.',
+    });
+  }
+
+  // 2. Parse verified raw JSON payload
+  let payload: any;
+  try {
+    payload = JSON.parse(rawPayloadText);
+  } catch {
+    return res.status(400).json({ success: false, message: 'Invalid JSON payload.' });
+  }
+
+  const data = payload?.data || payload || {};
+  const transactionId = String(data.transactionId || data.transaction_id || '').trim();
+  const referenceCode = String(data.referenceCode || data.reference_code || '').trim();
+  const orderId = String(data.orderId || data.partnerReferenceNo || '').trim();
+  const rawStatus = String(data.status || '').trim().toUpperCase();
+  const currency = String(data.currency || 'IDR').trim().toUpperCase();
+  const parsedAmount = Number(data.amount);
+  const paidAtFromProvider = data.paidAt ? String(data.paidAt) : null;
+  const formattedMethod = formatWebhookPaymentMethod(data);
+
+  // Deduplication key: X-Callback-Id (primary per ArtoPay spec)
+  const effectiveCallbackId =
+    callbackIdHeader ||
+    (transactionId && rawStatus ? `TX-${transactionId}-${rawStatus}` : null);
+
+  // 3. Idempotency Check #1: Check if X-Callback-Id was already received & processed
+  if (effectiveCallbackId) {
+    const duplicateCb = await dbAdapter.get<{ id: string; processing_status: string; booking_number: string | null }>(
+      `SELECT id, processing_status, booking_number FROM payment_callbacks WHERE callback_id = ?`,
+      [effectiveCallbackId]
+    );
+
+    if (duplicateCb) {
+      return res.status(200).json({
+        success: true,
+        duplicate: true,
+        message: 'Callback sudah pernah diproses sebelumnya (idempotent).',
+        bookingNumber: duplicateCb.booking_number,
+      });
+    }
+  }
+
+  // 4. Match booking by referenceCode, orderId, or partnerReferenceNo
+  const lookupKeys = [referenceCode, orderId].filter(Boolean);
+  let booking: any = undefined;
+
+  for (const key of lookupKeys) {
+    booking = await dbAdapter.get<any>(
+      `SELECT * FROM bookings WHERE payment_reference = ? OR booking_number = ? LIMIT 1`,
+      [key, key]
+    );
+    if (booking) break;
+
+    // Also handle retry references like SJT-20261201-1234-A2 -> base SJT-20261201-1234
+    const baseKey = key.replace(/-A\d+$/, '');
+    if (baseKey !== key) {
+      booking = await dbAdapter.get<any>(
+        `SELECT * FROM bookings WHERE booking_number = ? LIMIT 1`,
+        [baseKey]
+      );
+      if (booking) break;
+    }
+  }
+
+  if (!booking) {
+    await dbAdapter.run(
+      `INSERT INTO payment_callbacks (
+        id, callback_id, provider, reference_code, provider_transaction_id, event_status,
+        amount, currency, signature_valid, processing_status, raw_payload, headers_summary, received_at, processed_at
+      ) VALUES (?, ?, 'artopay', ?, ?, ?, ?, ?, 1, 'booking_not_found', ?, ?, ?, ?)`,
+      [
+        `CB-${crypto.randomUUID()}`,
+        effectiveCallbackId,
+        referenceCode || orderId || null,
+        transactionId || null,
+        rawStatus || null,
+        Number.isFinite(parsedAmount) ? Math.round(parsedAmount) : null,
+        currency,
+        rawPayloadText.slice(0, 16000),
+        headersSummary,
+        nowIso,
+        nowIso,
+      ]
+    );
+
+    return res.status(404).json({
+      success: false,
+      message: 'Booking dengan referenceCode terkait tidak ditemukan.',
+    });
+  }
+
+  // 5. Strict currency & amount validation (NEVER confirm payment if nominal mismatches!)
+  const expectedAmount = Number(booking.total_amount);
+  const amountMatches =
+    Number.isFinite(parsedAmount) && Math.round(parsedAmount) === Math.round(expectedAmount);
+  const currencyMatches = currency === 'IDR';
+
+  if (!currencyMatches || !amountMatches) {
+    await dbTransaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO payment_callbacks (
+          id, callback_id, provider, reference_code, provider_transaction_id, booking_number,
+          event_status, amount, currency, signature_valid, processing_status, raw_payload, headers_summary, received_at, processed_at
+        ) VALUES (?, ?, 'artopay', ?, ?, ?, ?, ?, ?, 1, 'amount_mismatch', ?, ?, ?, ?)`,
+        [
+          `CB-${crypto.randomUUID()}`,
+          effectiveCallbackId,
+          referenceCode || orderId || null,
+          transactionId || null,
+          booking.booking_number,
+          rawStatus || null,
+          Number.isFinite(parsedAmount) ? Math.round(parsedAmount) : null,
+          currency,
+          rawPayloadText.slice(0, 16000),
+          headersSummary,
+          nowIso,
+          nowIso,
+        ]
+      );
+
+      await tx.run(
+        `UPDATE bookings
+         SET webhook_status = 'amount_mismatch',
+             webhook_received_at = ?,
+             updated_at = ?
+         WHERE id = ? AND payment_status <> 'paid'`,
+        [nowIso, nowIso, booking.id]
+      );
+
+      await tx.run(
+        `INSERT INTO audit_logs (id, actor, action, details) VALUES (?, ?, ?, ?)`,
+        [
+          `LOG-${crypto.randomUUID()}`,
+          'ArtoPay Webhook',
+          'WEBHOOK_AMOUNT_MISMATCH',
+          `Nominal/mata uang tidak cocok untuk ${booking.booking_number}: diterima ${currency} ${parsedAmount}, seharusnya IDR ${expectedAmount}. Pembayaran DITOLAK.`,
+        ]
+      );
+    });
+
+    return res.status(400).json({
+      success: false,
+      message: 'Nominal atau mata uang callback tidak sesuai dengan total tagihan pesanan.',
+    });
+  }
+
+  // 6. Atomic Conditional Status Transition + Idempotency Layer #2
+  try {
+    const outcome = await dbTransaction(async (tx) => {
+      const current = await tx.get<any>(`SELECT * FROM bookings WHERE id = ?`, [booking.id]);
+      if (!current) {
+        return { status: 'booking_not_found' as const };
+      }
+
+      // Never downgrade an already paid booking!
+      if (current.payment_status === 'paid') {
+        await tx.run(
+          `INSERT OR IGNORE INTO payment_callbacks (
+            id, callback_id, provider, reference_code, provider_transaction_id, booking_number,
+            event_status, amount, currency, signature_valid, processing_status, raw_payload, headers_summary, received_at, processed_at
+          ) VALUES (?, ?, 'artopay', ?, ?, ?, ?, ?, ?, 1, 'ignored_already_paid', ?, ?, ?, ?)`,
+          [
+            `CB-${crypto.randomUUID()}`,
+            effectiveCallbackId,
+            referenceCode || orderId || null,
+            transactionId || null,
+            current.booking_number,
+            rawStatus,
+            Math.round(parsedAmount),
+            currency,
+            rawPayloadText.slice(0, 16000),
+            headersSummary,
+            nowIso,
+            nowIso,
+          ]
+        );
+        return { status: 'already_paid' as const, bookingNumber: current.booking_number };
+      }
+
+      let nextPaymentStatus: string | null = null;
+      let nextBookingStatus: string | null = null;
+      let auditAction = 'WEBHOOK_RECEIVED';
+
+      if (rawStatus === 'SUCCESS' || rawStatus === 'PAID' || rawStatus === 'SETTLED') {
+        nextPaymentStatus = 'paid';
+        nextBookingStatus = 'confirmed';
+        auditAction = 'ARTOPAY_PAYMENT_SUCCESS';
+      } else if (rawStatus === 'FAILED' || rawStatus === 'DENY' || rawStatus === 'FAILURE') {
+        nextPaymentStatus = 'failed';
+        nextBookingStatus = 'pending_payment';
+        auditAction = 'ARTOPAY_PAYMENT_FAILED';
+      } else if (rawStatus === 'EXPIRED' || rawStatus === 'CANCELLED' || rawStatus === 'CANCELED') {
+        nextPaymentStatus = 'expired';
+        nextBookingStatus = 'cancelled';
+        auditAction = 'ARTOPAY_PAYMENT_EXPIRED';
+      } else if (rawStatus === 'PENDING') {
+        nextPaymentStatus = 'pending';
+        nextBookingStatus = 'pending_payment';
+        auditAction = 'ARTOPAY_PAYMENT_PENDING';
+      }
+
+      const paidAtFinal = nextPaymentStatus === 'paid' ? paidAtFromProvider || nowIso : null;
+
+      if (nextPaymentStatus) {
+        await tx.run(
+          `UPDATE bookings
+           SET payment_status = ?,
+               booking_status = COALESCE(?, booking_status),
+               payment_method = COALESCE(?, payment_method),
+               provider_transaction_id = COALESCE(?, provider_transaction_id),
+               transaction_ref = COALESCE(?, transaction_ref),
+               payment_paid_at = COALESCE(?, payment_paid_at),
+               paid_at = COALESCE(?, paid_at),
+               payment_callback_data = ?,
+               webhook_status = 'processed',
+               webhook_received_at = ?,
+               updated_at = ?
+           WHERE id = ? AND payment_status <> 'paid'`,
+          [
+            nextPaymentStatus,
+            nextBookingStatus,
+            formattedMethod,
+            transactionId || null,
+            transactionId || null,
+            paidAtFinal,
+            paidAtFinal,
+            rawPayloadText.slice(0, 16000),
+            nowIso,
+            nowIso,
+            current.id,
+          ]
+        );
+      }
+
+      await tx.run(
+        `INSERT INTO payment_callbacks (
+          id, callback_id, provider, reference_code, provider_transaction_id, booking_number,
+          event_status, amount, currency, signature_valid, processing_status, raw_payload, headers_summary, received_at, processed_at
+        ) VALUES (?, ?, 'artopay', ?, ?, ?, ?, ?, ?, 1, 'processed', ?, ?, ?, ?)`,
+        [
+          `CB-${crypto.randomUUID()}`,
+          effectiveCallbackId,
+          referenceCode || orderId || null,
+          transactionId || null,
+          current.booking_number,
+          rawStatus,
+          Math.round(parsedAmount),
+          currency,
+          rawPayloadText.slice(0, 16000),
+          headersSummary,
+          nowIso,
+          nowIso,
+        ]
+      );
+
+      await tx.run(
+        `INSERT INTO audit_logs (id, actor, action, details) VALUES (?, ?, ?, ?)`,
+        [
+          `LOG-${crypto.randomUUID()}`,
+          'ArtoPay Webhook',
+          auditAction,
+          `Booking ${current.booking_number} status ArtoPay=${rawStatus} -> payment_status=${nextPaymentStatus || current.payment_status}, TxID=${transactionId || '-'}, Method=${formattedMethod}, Amount=Rp${Math.round(parsedAmount).toLocaleString('id-ID')}`,
+        ]
+      );
+
+      return {
+        status: 'processed' as const,
+        bookingNumber: current.booking_number,
+        paymentStatus: nextPaymentStatus || current.payment_status,
+        bookingStatus: nextBookingStatus || current.booking_status,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      ...outcome,
+    });
+  } catch (error: any) {
+    console.error('[ArtoPay Webhook Error]:', error);
+    return res.status(500).json({ success: false, message: 'Gagal memproses callback ArtoPay.' });
+  }
+});
+
+// Deprecated legacy manual payment endpoints — blocked to prevent payment bypass
+apiRouter.post('/payment/process', (_req: Request, res: Response) => {
+  return res.status(410).json({
+    success: false,
+    message: 'Pembayaran QRIS statis dan verifikasi manual sudah dinonaktifkan. Gunakan ArtoPay Payment Link.',
+  });
+});
+
+apiRouter.post('/payment/upload-proof', (_req: Request, res: Response) => {
+  return res.status(410).json({
+    success: false,
+    message: 'Unggah bukti transfer manual sudah dinonaktifkan. Pembayaran diverifikasi otomatis melalui ArtoPay.',
+  });
+});
+
+apiRouter.post('/settings/upload-qris', (_req: Request, res: Response) => {
+  return res.status(410).json({
+    success: false,
+    message: 'Pengaturan QRIS statis sudah dinonaktifkan dan diganti dengan ArtoPay Payment Link.',
+  });
+});
+
+// -------------------------------------------------------------
+// 6. CUSTOMER TRACKING (Driver & Plate Info Disclosed Only After Paid)
+// -------------------------------------------------------------
+
+apiRouter.get('/bookings/track/:bookingNumber', paymentLimiter, async (req: Request, res: Response) => {
+  await cleanExpiredBookings();
+  const { bookingNumber } = req.params;
+
+  try {
+    const booking = await dbAdapter.get<any>(
+      `SELECT b.*,
+              v.model as vehicle_model_name,
+              v.plate_number as real_plate_number,
+              COALESCE(v.driver_name, d.name, 'Driver Sawah Jaya Trans') as driver_name,
+              COALESCE(v.driver_phone, d.phone, '085212347289') as driver_phone
+       FROM bookings b
+       LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
+       LEFT JOIN drivers d ON b.assigned_driver_id = d.id
+       WHERE b.booking_number = ?`,
+      [bookingNumber]
+    );
 
     if (!booking) {
       return res.status(404).json({ success: false, message: 'Nomor pesanan tidak ditemukan.' });
     }
+
+    const isPaid = booking.payment_status === 'paid';
 
     res.json({
       success: true,
@@ -525,24 +1415,30 @@ apiRouter.get('/bookings/track/:bookingNumber', (req: Request, res: Response) =>
         city: booking.city,
         bookingDate: booking.booking_date,
         bookingTime: booking.booking_time,
-        vehicleModel: booking.vehicle_model,
+        vehicleModel: booking.vehicle_model || booking.vehicle_model_name,
         durationHours: booking.duration_hours,
         kmLimit: booking.km_limit,
         pickupAddress: booking.pickup_address,
         dropoffAddress: booking.dropoff_address,
+        distanceKm: booking.distance_km,
         customerName: booking.customer_name,
         customerPhone: booking.customer_phone,
         passengerCount: booking.passenger_count,
         totalAmount: booking.total_amount,
+        paymentProvider: booking.payment_provider || 'artopay',
+        paymentMethod: booking.payment_method || null,
+        providerTransactionId: booking.provider_transaction_id || null,
+        paidAt: booking.payment_paid_at || booking.paid_at || null,
+        expiresAt: booking.payment_expires_at || booking.expires_at || null,
         paymentStatus: booking.payment_status,
         bookingStatus: booking.booking_status,
-        driverStatus: 'ready',
+        driverStatus: isPaid ? booking.driver_status || 'ready' : 'waiting_payment',
         driverConfirmedAt: booking.driver_confirmed_at,
-        plateNumber: booking.real_plate_number || 'Armada Mobil Listrik Terjadwal',
-        driverName: booking.driver_name || 'Driver Resmi Terjadwal',
-        driverPhone: booking.driver_phone,
-        isDriverAssigned: Boolean(booking.assigned_vehicle_id || booking.assigned_driver_id)
-      }
+        plateNumber: isPaid ? booking.real_plate_number || 'Armada Mobil Listrik Terjadwal' : null,
+        driverName: isPaid ? booking.driver_name || 'Driver Resmi Terjadwal' : null,
+        driverPhone: isPaid ? booking.driver_phone : null,
+        isDriverAssigned: isPaid && Boolean(booking.assigned_vehicle_id || booking.assigned_driver_id),
+      },
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -553,20 +1449,20 @@ apiRouter.get('/bookings/track/:bookingNumber', (req: Request, res: Response) =>
 // 7. DRIVER PORTAL APIS (Mobile-First)
 // -------------------------------------------------------------
 
-// Login driver dengan Nomor HP dan PIN
-apiRouter.post('/driver/login', (req: Request, res: Response) => {
-  const { phone, pin } = req.body;
+apiRouter.post('/driver/login', async (req: Request, res: Response) => {
+  const { phone, pin } = req.body || {};
   if (!phone || !pin) {
     return res.status(400).json({ success: false, message: 'Nomor telepon dan PIN wajib diisi.' });
   }
 
-  const cleanPhone = phone.replace(/[\s-]/g, '');
-  const driver = db.prepare(`
-    SELECT d.*, v.model as assigned_vehicle_model, v.plate_number as assigned_vehicle_plate
-    FROM drivers d
-    LEFT JOIN vehicles v ON d.assigned_vehicle_id = v.id
-    WHERE (d.phone = ? OR d.phone = ?) AND d.auth_pin = ? AND d.is_active = 1
-  `).get(cleanPhone, cleanPhone.startsWith('0') ? '62' + cleanPhone.slice(1) : cleanPhone, pin) as any;
+  const cleanPhone = String(phone).replace(/[\s-]/g, '');
+  const driver = await dbAdapter.get<any>(
+    `SELECT d.*, v.model as assigned_vehicle_model, v.plate_number as assigned_vehicle_plate
+     FROM drivers d
+     LEFT JOIN vehicles v ON d.assigned_vehicle_id = v.id
+     WHERE (d.phone = ? OR d.phone = ?) AND d.auth_pin = ? AND d.is_active = 1`,
+    [cleanPhone, cleanPhone.startsWith('0') ? '62' + cleanPhone.slice(1) : cleanPhone, String(pin)]
+  );
 
   if (!driver) {
     return res.status(401).json({ success: false, message: 'Nomor telepon atau PIN driver salah.' });
@@ -579,52 +1475,47 @@ apiRouter.post('/driver/login', (req: Request, res: Response) => {
       name: driver.name,
       phone: driver.phone,
       vehicleModel: driver.assigned_vehicle_model,
-      plateNumber: driver.assigned_vehicle_plate
-    }
+      plateNumber: driver.assigned_vehicle_plate,
+    },
   });
 });
 
-// Ambil semua daftar driver untuk pemilihan cepat jika driver mengakses portal
-apiRouter.get('/driver/list-public', (req: Request, res: Response) => {
+apiRouter.get('/driver/list-public', async (_req: Request, res: Response) => {
   try {
-    const list = db.prepare(`
-      SELECT d.id, d.name, d.phone, v.model as vehicle_model, v.plate_number
-      FROM drivers d
-      LEFT JOIN vehicles v ON d.assigned_vehicle_id = v.id
-      WHERE d.is_active = 1
-      ORDER BY d.name ASC
-    `).all();
+    const list = await dbAdapter.all(
+      `SELECT d.id, d.name, d.phone, v.model as vehicle_model, v.plate_number
+       FROM drivers d
+       LEFT JOIN vehicles v ON d.assigned_vehicle_id = v.id
+       WHERE d.is_active = 1
+       ORDER BY d.name ASC`
+    );
     res.json({ success: true, data: list });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message });
   }
 });
 
-// Ambil jadwal tugas driver
-apiRouter.get('/driver/:driverId/trips', (req: Request, res: Response) => {
+apiRouter.get('/driver/:driverId/trips', async (req: Request, res: Response) => {
   const { driverId } = req.params;
-
   try {
-    const trips = db.prepare(`
-      SELECT b.*, v.plate_number, v.model as vehicle_model
-      FROM bookings b
-      LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
-      WHERE b.assigned_driver_id = ? 
-        AND b.booking_status NOT IN ('cancelled')
-        AND b.payment_status = 'paid'
-      ORDER BY b.booking_date ASC, b.booking_time ASC
-    `).all(driverId);
-
+    const trips = await dbAdapter.all(
+      `SELECT b.*, v.plate_number, v.model as vehicle_model
+       FROM bookings b
+       LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
+       WHERE b.assigned_driver_id = ?
+         AND b.booking_status NOT IN ('cancelled')
+         AND b.payment_status = 'paid'
+       ORDER BY b.booking_date ASC, b.booking_time ASC`,
+      [driverId]
+    );
     res.json({ success: true, data: trips });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Konfirmasi Driver Siap Bertugas
-apiRouter.post('/driver/confirm-ready', (req: Request, res: Response) => {
-  const { bookingId, driverId, status } = req.body;
-
+apiRouter.post('/driver/confirm-ready', async (req: Request, res: Response) => {
+  const { bookingId, driverId, status } = req.body || {};
   if (!bookingId || !driverId) {
     return res.status(400).json({ success: false, message: 'Data booking dan driver wajib disertakan.' });
   }
@@ -634,31 +1525,32 @@ apiRouter.post('/driver/confirm-ready', (req: Request, res: Response) => {
   const bookingStatus = driverStatus === 'ready' ? 'driver_ready' : 'driver_pending';
 
   try {
-    db.prepare(`
-      UPDATE bookings 
-      SET driver_status = ?,
-          booking_status = ?,
-          driver_confirmed_at = ?,
-          updated_at = ?
-      WHERE id = ? AND assigned_driver_id = ?
-    `).run(driverStatus, bookingStatus, now, now, bookingId, driverId);
+    await dbAdapter.run(
+      `UPDATE bookings
+       SET driver_status = ?,
+           booking_status = ?,
+           driver_confirmed_at = ?,
+           updated_at = ?
+       WHERE id = ? AND assigned_driver_id = ? AND payment_status = 'paid'`,
+      [driverStatus, bookingStatus, now, now, bookingId, driverId]
+    );
 
-    // Log ke audit
-    db.prepare(`
-      INSERT INTO audit_logs (id, actor, action, details)
-      VALUES (?, ?, ?, ?)
-    `).run(
-      `LOG-${crypto.randomUUID()}`,
-      `Driver ${driverId}`,
-      'DRIVER_CONFIRMATION',
-      `Driver mengonfirmasi status: ${driverStatus} untuk tugas ${bookingId}`
+    await dbAdapter.run(
+      `INSERT INTO audit_logs (id, actor, action, details) VALUES (?, ?, ?, ?)`,
+      [
+        `LOG-${crypto.randomUUID()}`,
+        `Driver ${driverId}`,
+        'DRIVER_CONFIRMATION',
+        `Driver mengonfirmasi status: ${driverStatus} untuk tugas ${bookingId}`,
+      ]
     );
 
     res.json({
       success: true,
-      message: driverStatus === 'ready' 
-        ? 'Terima kasih, konfirmasi siap bertugas telah disimpan. Detail kendaraan dibuka untuk pelanggan.'
-        : 'Status ketidaksediaan telah dicatat, admin akan menugaskan driver pengganti.'
+      message:
+        driverStatus === 'ready'
+          ? 'Terima kasih, konfirmasi siap bertugas telah disimpan. Detail kendaraan dibuka untuk pelanggan.'
+          : 'Status ketidaksediaan telah dicatat, admin akan menugaskan driver pengganti.',
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -666,50 +1558,118 @@ apiRouter.post('/driver/confirm-ready', (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
-// 8. ADMIN DASHBOARD APIS (Full 8 Modules)
+// 8. ADMIN DASHBOARD APIS (Timing-Safe Auth, ArtoPay Metrics, No Manual Paid Override)
 // -------------------------------------------------------------
 
-// Admin Auth Middleware sederhana
-function checkAdminAuth(req: Request, res: Response, next: Function) {
-  const adminPinHeader = req.headers['x-admin-key'] as string;
-  const configuredPin = process.env.ADMIN_DEFAULT_PASSWORD || process.env.ADMIN_PIN || (db.prepare("SELECT value FROM system_settings WHERE key = 'admin_pin'").get() as any)?.value || 'admin2026';
+async function checkAdminAuth(req: Request, res: Response, next: NextFunction) {
+  const adminPinHeader = String(req.headers['x-admin-key'] || '');
+  const dbPinRow = await dbAdapter.get<{ value: string }>(
+    `SELECT value FROM system_settings WHERE key = 'admin_pin'`
+  );
+  const configuredPin =
+    (process.env.ADMIN_PIN || '').trim() ||
+    (process.env.ADMIN_DEFAULT_PASSWORD || '').trim() ||
+    dbPinRow?.value ||
+    'admin2026';
 
-  if (!adminPinHeader || adminPinHeader !== configuredPin) {
+  if (!adminPinHeader || !safeStringEqual(adminPinHeader, configuredPin)) {
     return res.status(401).json({ success: false, message: 'Akses ditolak. PIN Admin tidak valid.' });
   }
   next();
 }
 
-// Module 1: Dashboard Overview
-apiRouter.get('/admin/overview', checkAdminAuth, (req: Request, res: Response) => {
+apiRouter.use('/admin', adminLimiter);
+
+// Module 1: Dashboard Overview & ArtoPay Payment Metrics
+apiRouter.get('/admin/overview', checkAdminAuth, async (_req: Request, res: Response) => {
+  await cleanExpiredBookings();
   try {
     const todayStr = getLocalDateString(0);
     const tomorrowStr = getLocalDateString(1);
 
-    const totalBookings = (db.prepare("SELECT count(*) as c FROM bookings WHERE booking_status != 'cancelled'").get() as any).c;
-    const todayBookings = (db.prepare("SELECT count(*) as c FROM bookings WHERE booking_date = ? AND booking_status != 'cancelled'").get(todayStr) as any).c;
-    const tomorrowBookings = (db.prepare("SELECT count(*) as c FROM bookings WHERE booking_date = ? AND booking_status != 'cancelled'").get(tomorrowStr) as any).c;
+    const totalBookings = (
+      await dbAdapter.get<{ c: number }>(`SELECT count(*) as c FROM bookings`)
+    )?.c || 0;
+    const activeBookings = (
+      await dbAdapter.get<{ c: number }>(
+        `SELECT count(*) as c FROM bookings WHERE booking_status != 'cancelled' AND payment_status NOT IN ('expired', 'failed')`
+      )
+    )?.c || 0;
+    const todayBookings = (
+      await dbAdapter.get<{ c: number }>(
+        `SELECT count(*) as c FROM bookings WHERE booking_date = ? AND booking_status != 'cancelled'`,
+        [todayStr]
+      )
+    )?.c || 0;
+    const tomorrowBookings = (
+      await dbAdapter.get<{ c: number }>(
+        `SELECT count(*) as c FROM bookings WHERE booking_date = ? AND booking_status != 'cancelled'`,
+        [tomorrowStr]
+      )
+    )?.c || 0;
 
-    const totalFleet = (db.prepare("SELECT count(*) as c FROM vehicles WHERE is_active = 1").get() as any).c;
-    const maintenanceFleet = (db.prepare("SELECT count(*) as c FROM vehicles WHERE in_maintenance = 1").get() as any).c;
+    const totalFleet = (
+      await dbAdapter.get<{ c: number }>(`SELECT count(*) as c FROM vehicles WHERE is_active = 1`)
+    )?.c || 0;
+    const maintenanceFleet = (
+      await dbAdapter.get<{ c: number }>(`SELECT count(*) as c FROM vehicles WHERE in_maintenance = 1`)
+    )?.c || 0;
 
-    const totalRevenue = (db.prepare("SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid'").get() as any).s;
-    const rentalRevenue = (db.prepare("SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid' AND service_type = 'rental'").get() as any).s;
+    // Payment Breakdown Metrics (Section 10)
+    const statusRows = await dbAdapter.all<{ payment_status: string; c: number }>(
+      `SELECT payment_status, count(*) as c FROM bookings GROUP BY payment_status`
+    );
+    const statusCounts: Record<string, number> = {
+      pending: 0,
+      waiting_verification: 0,
+      paid: 0,
+      failed: 0,
+      expired: 0,
+      cancelled: 0,
+    };
+    for (const r of statusRows) {
+      statusCounts[r.payment_status] = Number(r.c || 0);
+    }
 
-    // Driver confirmation besok
-    const tomorrowTrips = db.prepare(`
-      SELECT b.id, b.booking_number, b.driver_status, b.customer_name, b.booking_time,
-             v.model as vehicle_model, v.plate_number, d.name as driver_name
-      FROM bookings b
-      LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
-      LEFT JOIN drivers d ON b.assigned_driver_id = d.id
-      WHERE b.booking_date = ? AND b.payment_status = 'paid'
-    `).all(tomorrowStr);
+    const totalRevenue = (
+      await dbAdapter.get<{ s: number }>(
+        `SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid'`
+      )
+    )?.s || 0;
+    const rentalRevenue = (
+      await dbAdapter.get<{ s: number }>(
+        `SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid' AND service_type = 'rental'`
+      )
+    )?.s || 0;
+    const taxiRevenue = (
+      await dbAdapter.get<{ s: number }>(
+        `SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid' AND service_type = 'taxi'`
+      )
+    )?.s || 0;
+
+    const tomorrowTrips = await dbAdapter.all(
+      `SELECT b.id, b.booking_number, b.driver_status, b.customer_name, b.booking_time,
+              v.model as vehicle_model, v.plate_number, d.name as driver_name
+       FROM bookings b
+       LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
+       LEFT JOIN drivers d ON b.assigned_driver_id = d.id
+       WHERE b.booking_date = ? AND b.payment_status = 'paid'`,
+      [tomorrowStr]
+    );
+
+    const recentCallbacks = await dbAdapter.all(
+      `SELECT id, callback_id, booking_number, provider_transaction_id, event_status, amount,
+              signature_valid, processing_status, received_at
+       FROM payment_callbacks
+       ORDER BY received_at DESC
+       LIMIT 15`
+    );
 
     res.json({
       success: true,
       stats: {
         totalBookings,
+        activeBookings,
         todayBookings,
         tomorrowBookings,
         totalFleet,
@@ -717,8 +1677,22 @@ apiRouter.get('/admin/overview', checkAdminAuth, (req: Request, res: Response) =
         availableFleetNow: totalFleet - maintenanceFleet,
         totalRevenue,
         rentalRevenue,
-        tomorrowTrips
-      }
+        taxiRevenue,
+        tomorrowTrips,
+        paymentMetrics: {
+          totalTransactions: totalBookings,
+          pending: statusCounts.pending + statusCounts.waiting_verification,
+          paid: statusCounts.paid,
+          failed: statusCounts.failed,
+          expired: statusCounts.expired,
+          cancelled: statusCounts.cancelled,
+          verifiedRevenue: totalRevenue,
+        },
+        gatewayStatus: getArtoPayStatusSummary(),
+        databaseMode: getDatabaseMode(),
+        persistentDatabase: isPersistentDatabase(),
+        recentCallbacks,
+      },
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -726,89 +1700,93 @@ apiRouter.get('/admin/overview', checkAdminAuth, (req: Request, res: Response) =
 });
 
 // Module 2: Manajemen Armada Mobil & Driver
-apiRouter.get('/admin/vehicles', checkAdminAuth, (req: Request, res: Response) => {
+apiRouter.get('/admin/vehicles', checkAdminAuth, async (_req: Request, res: Response) => {
   try {
-    const vehicles = db.prepare(`
-      SELECT v.*,
-             COALESCE(v.driver_name, d.name, 'Driver Siaga') as driver_name,
-             COALESCE(v.driver_phone, d.phone, '-') as driver_phone
-      FROM vehicles v
-      LEFT JOIN drivers d ON v.dedicated_driver_id = d.id
-      ORDER BY v.created_at DESC
-    `).all();
+    const vehicles = await dbAdapter.all(
+      `SELECT v.*,
+              COALESCE(v.driver_name, d.name, 'Driver Siaga') as driver_name,
+              COALESCE(v.driver_phone, d.phone, '-') as driver_phone
+       FROM vehicles v
+       LEFT JOIN drivers d ON v.dedicated_driver_id = d.id
+       ORDER BY v.created_at DESC`
+    );
     res.json({ success: true, data: vehicles });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-apiRouter.post('/admin/vehicles', checkAdminAuth, (req: Request, res: Response) => {
-  const { code, model, plateNumber, city, driverName, driverPhone, inMaintenance, notes } = req.body;
+apiRouter.post('/admin/vehicles', checkAdminAuth, async (req: Request, res: Response) => {
+  const { code, model, plateNumber, city, driverName, driverPhone, inMaintenance, notes } = req.body || {};
   if (!model || !plateNumber || !city) {
     return res.status(400).json({ success: false, message: 'Model kendaraan, nomor plat, dan kota wajib diisi.' });
   }
 
-  const generatedCode = code?.trim() || `SJT-VFE34-${Math.floor(10 + Math.random() * 90)}`;
-  const id = `VEH-${Date.now().toString().slice(-4)}`;
+  const generatedCode = code?.trim() || `SJT-VFE34-${crypto.randomInt(10, 99)}`;
+  const id = `VEH-${Date.now().toString().slice(-4)}-${crypto.randomInt(10, 99)}`;
   const cleanDriverName = driverName?.trim() || 'Driver Siaga';
   const cleanDriverPhone = driverPhone?.trim() || '-';
-  const cleanPlate = plateNumber.trim().toUpperCase();
+  const cleanPlate = String(plateNumber).trim().toUpperCase();
 
   try {
-    db.prepare(`
-      INSERT INTO vehicles (id, code, model, plate_number, city, driver_name, driver_phone, in_maintenance, is_active, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-    `).run(id, generatedCode, model, cleanPlate, city, cleanDriverName, cleanDriverPhone, inMaintenance ? 1 : 0, notes || '');
-
+    await dbAdapter.run(
+      `INSERT INTO vehicles (id, code, model, plate_number, city, driver_name, driver_phone, in_maintenance, is_active, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      [id, generatedCode, model, cleanPlate, city, cleanDriverName, cleanDriverPhone, inMaintenance ? 1 : 0, notes || '']
+    );
     res.json({ success: true, message: 'Armada mobil beserta data driver berhasil didaftarkan.' });
   } catch (error: any) {
     res.status(400).json({ success: false, message: error.message });
   }
 });
 
-apiRouter.put('/admin/vehicles/:id', checkAdminAuth, (req: Request, res: Response) => {
+apiRouter.put('/admin/vehicles/:id', checkAdminAuth, async (req: Request, res: Response) => {
   const { id } = req.params;
-  const { code, model, plateNumber, city, driverName, driverPhone, inMaintenance, isActive, notes } = req.body;
+  const { code, model, plateNumber, city, driverName, driverPhone, inMaintenance, isActive, notes } = req.body || {};
 
   try {
-    db.prepare(`
-      UPDATE vehicles 
-      SET code = ?, model = ?, plate_number = ?, city = ?, 
-          driver_name = ?, driver_phone = ?, in_maintenance = ?, is_active = ?, notes = ?
-      WHERE id = ?
-    `).run(
-      code,
-      model,
-      plateNumber?.trim().toUpperCase(),
-      city,
-      driverName?.trim() || 'Driver Siaga',
-      driverPhone?.trim() || '-',
-      inMaintenance ? 1 : 0,
-      isActive !== undefined ? (isActive ? 1 : 0) : 1,
-      notes || '',
-      id
+    await dbAdapter.run(
+      `UPDATE vehicles
+       SET code = ?, model = ?, plate_number = ?, city = ?,
+           driver_name = ?, driver_phone = ?, in_maintenance = ?, is_active = ?, notes = ?
+       WHERE id = ?`,
+      [
+        code,
+        model,
+        plateNumber ? String(plateNumber).trim().toUpperCase() : '',
+        city,
+        driverName?.trim() || 'Driver Siaga',
+        driverPhone?.trim() || '-',
+        inMaintenance ? 1 : 0,
+        isActive !== undefined ? (isActive ? 1 : 0) : 1,
+        notes || '',
+        id,
+      ]
     );
-
     res.json({ success: true, message: 'Data mobil dan driver berhasil diperbarui.' });
   } catch (error: any) {
     res.status(400).json({ success: false, message: error.message });
   }
 });
 
-apiRouter.delete('/admin/vehicles/:id', checkAdminAuth, (req: Request, res: Response) => {
+apiRouter.delete('/admin/vehicles/:id', checkAdminAuth, async (req: Request, res: Response) => {
   const { id } = req.params;
   try {
-    const activeBooking = db.prepare(`
-      SELECT count(*) as c FROM bookings 
-      WHERE assigned_vehicle_id = ? AND booking_status NOT IN ('cancelled', 'completed')
-    `).get(id) as { c: number };
+    const activeBooking = await dbAdapter.get<{ c: number }>(
+      `SELECT count(*) as c FROM bookings
+       WHERE assigned_vehicle_id = ? AND booking_status NOT IN ('cancelled', 'completed')`,
+      [id]
+    );
 
-    if (activeBooking.c > 0) {
-      db.prepare('UPDATE vehicles SET is_active = 0 WHERE id = ?').run(id);
-      return res.json({ success: true, message: 'Armada memiliki pemesanan aktif. Status dinonaktifkan dari sistem.' });
+    if ((activeBooking?.c || 0) > 0) {
+      await dbAdapter.run(`UPDATE vehicles SET is_active = 0 WHERE id = ?`, [id]);
+      return res.json({
+        success: true,
+        message: 'Armada memiliki pemesanan aktif. Status dinonaktifkan dari sistem.',
+      });
     }
 
-    db.prepare('DELETE FROM vehicles WHERE id = ?').run(id);
+    await dbAdapter.run(`DELETE FROM vehicles WHERE id = ?`, [id]);
     res.json({ success: true, message: 'Armada mobil berhasil dihapus.' });
   } catch (error: any) {
     res.status(400).json({ success: false, message: error.message });
@@ -816,51 +1794,51 @@ apiRouter.delete('/admin/vehicles/:id', checkAdminAuth, (req: Request, res: Resp
 });
 
 // Module 3: Manajemen Driver
-apiRouter.get('/admin/drivers', checkAdminAuth, (req: Request, res: Response) => {
+apiRouter.get('/admin/drivers', checkAdminAuth, async (_req: Request, res: Response) => {
   try {
-    const drivers = db.prepare(`
-      SELECT d.*, v.model as assigned_vehicle_model, v.plate_number as assigned_vehicle_plate
-      FROM drivers d
-      LEFT JOIN vehicles v ON d.assigned_vehicle_id = v.id
-      ORDER BY d.created_at DESC
-    `).all();
+    const drivers = await dbAdapter.all(
+      `SELECT d.*, v.model as assigned_vehicle_model, v.plate_number as assigned_vehicle_plate
+       FROM drivers d
+       LEFT JOIN vehicles v ON d.assigned_vehicle_id = v.id
+       ORDER BY d.created_at DESC`
+    );
     res.json({ success: true, data: drivers });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-apiRouter.post('/admin/drivers', checkAdminAuth, (req: Request, res: Response) => {
-  const { name, phone, idCardNumber, authPin, notes } = req.body;
+apiRouter.post('/admin/drivers', checkAdminAuth, async (req: Request, res: Response) => {
+  const { name, phone, idCardNumber, authPin, notes } = req.body || {};
   if (!name || !phone) {
     return res.status(400).json({ success: false, message: 'Nama dan nomor telepon driver wajib diisi.' });
   }
 
   const id = `DRV-${Date.now().toString().slice(-4)}`;
   try {
-    db.prepare(`
-      INSERT INTO drivers (id, name, phone, id_card_number, auth_pin, notes)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, name, phone, idCardNumber || '', authPin || '123456', notes || '');
-
+    await dbAdapter.run(
+      `INSERT INTO drivers (id, name, phone, id_card_number, auth_pin, notes)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, name, phone, idCardNumber || '', authPin || '123456', notes || '']
+    );
     res.json({ success: true, message: 'Driver berhasil didaftarkan.' });
   } catch (error: any) {
     res.status(400).json({ success: false, message: error.message });
   }
 });
 
-apiRouter.put('/admin/drivers/:id', checkAdminAuth, (req: Request, res: Response) => {
+apiRouter.put('/admin/drivers/:id', checkAdminAuth, async (req: Request, res: Response) => {
   const { id } = req.params;
-  const { name, phone, idCardNumber, authPin, isActive, assignedVehicleId, notes } = req.body;
+  const { name, phone, idCardNumber, authPin, isActive, assignedVehicleId, notes } = req.body || {};
 
   try {
-    db.prepare(`
-      UPDATE drivers 
-      SET name = ?, phone = ?, id_card_number = ?, auth_pin = ?, 
-          is_active = ?, assigned_vehicle_id = ?, notes = ?
-      WHERE id = ?
-    `).run(name, phone, idCardNumber || '', authPin || '123456', isActive ? 1 : 0, assignedVehicleId || null, notes || '', id);
-
+    await dbAdapter.run(
+      `UPDATE drivers
+       SET name = ?, phone = ?, id_card_number = ?, auth_pin = ?,
+           is_active = ?, assigned_vehicle_id = ?, notes = ?
+       WHERE id = ?`,
+      [name, phone, idCardNumber || '', authPin || '123456', isActive ? 1 : 0, assignedVehicleId || null, notes || '', id]
+    );
     res.json({ success: true, message: 'Data driver berhasil diperbarui.' });
   } catch (error: any) {
     res.status(400).json({ success: false, message: error.message });
@@ -868,29 +1846,30 @@ apiRouter.put('/admin/drivers/:id', checkAdminAuth, (req: Request, res: Response
 });
 
 // Module 4: Kalender Booking
-apiRouter.get('/admin/calendar', checkAdminAuth, (req: Request, res: Response) => {
+apiRouter.get('/admin/calendar', checkAdminAuth, async (req: Request, res: Response) => {
+  await cleanExpiredBookings();
   const { date } = req.query as { date?: string };
   const targetDate = date || getLocalDateString(0);
 
   try {
-    const allVehicles = db.prepare(`
-      SELECT v.*, d.name as driver_name, d.phone as driver_phone
-      FROM vehicles v
-      LEFT JOIN drivers d ON v.dedicated_driver_id = d.id
-      WHERE v.is_active = 1
-      ORDER BY v.city, v.model
-    `).all() as any[];
+    const allVehicles = await dbAdapter.all<any>(
+      `SELECT v.*, COALESCE(v.driver_name, d.name) as driver_name, COALESCE(v.driver_phone, d.phone) as driver_phone
+       FROM vehicles v
+       LEFT JOIN drivers d ON v.dedicated_driver_id = d.id
+       WHERE v.is_active = 1
+       ORDER BY v.city, v.model`
+    );
 
-    const activeBookings = db.prepare(`
-      SELECT b.*, d.name as assigned_driver_name 
-      FROM bookings b
-      LEFT JOIN drivers d ON b.assigned_driver_id = d.id
-      WHERE b.booking_date = ? 
-        AND b.booking_status != 'cancelled'
-        AND b.payment_status != 'expired'
-    `).all(targetDate) as any[];
+    const activeBookings = await dbAdapter.all<any>(
+      `SELECT b.*, d.name as assigned_driver_name
+       FROM bookings b
+       LEFT JOIN drivers d ON b.assigned_driver_id = d.id
+       WHERE b.booking_date = ?
+         AND b.booking_status != 'cancelled'
+         AND b.payment_status NOT IN ('expired', 'failed', 'cancelled')`,
+      [targetDate]
+    );
 
-    // Petakan status tiap unit pada tanggal tersebut
     const bookingMap = new Map();
     for (const b of activeBookings) {
       if (b.assigned_vehicle_id) {
@@ -898,13 +1877,13 @@ apiRouter.get('/admin/calendar', checkAdminAuth, (req: Request, res: Response) =
       }
     }
 
-    const calendarFleet = allVehicles.map(veh => {
+    const calendarFleet = allVehicles.map((veh) => {
       const b = bookingMap.get(veh.id);
       return {
         ...veh,
         booking: b || null,
         isBooked: Boolean(b),
-        statusLabel: veh.in_maintenance ? 'Perawatan' : b ? 'Dipesan' : 'Tersedia'
+        statusLabel: veh.in_maintenance ? 'Perawatan' : b ? 'Dipesan' : 'Tersedia',
       };
     });
 
@@ -913,8 +1892,8 @@ apiRouter.get('/admin/calendar', checkAdminAuth, (req: Request, res: Response) =
       date: targetDate,
       totalFleet: allVehicles.length,
       bookedCount: activeBookings.length,
-      availableCount: allVehicles.filter(v => !v.in_maintenance && !bookingMap.has(v.id)).length,
-      fleet: calendarFleet
+      availableCount: allVehicles.filter((v) => !v.in_maintenance && !bookingMap.has(v.id)).length,
+      fleet: calendarFleet,
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -922,16 +1901,25 @@ apiRouter.get('/admin/calendar', checkAdminAuth, (req: Request, res: Response) =
 });
 
 // Module 5: Manajemen Booking & Pencarian
-apiRouter.get('/admin/bookings', checkAdminAuth, (req: Request, res: Response) => {
-  const { search, status, service, city } = req.query as { search?: string; status?: string; service?: string; city?: string };
+apiRouter.get('/admin/bookings', checkAdminAuth, async (req: Request, res: Response) => {
+  await cleanExpiredBookings();
+  const { search, status, paymentStatus, service, city } = req.query as {
+    search?: string;
+    status?: string;
+    paymentStatus?: string;
+    service?: string;
+    city?: string;
+  };
 
   try {
     let query = `
-      SELECT b.*, 
-             v.model as vehicle_model_name, 
+      SELECT b.*,
+             v.model as vehicle_model_name,
              v.plate_number as real_plate_number,
-             d.name as driver_name,
-             d.phone as driver_phone
+             v.plate_number as plate_number,
+             COALESCE(v.driver_name, d.name) as assigned_driver_name,
+             COALESCE(v.driver_name, d.name) as driver_name,
+             COALESCE(v.driver_phone, d.phone) as driver_phone
       FROM bookings b
       LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
       LEFT JOIN drivers d ON b.assigned_driver_id = d.id
@@ -940,13 +1928,17 @@ apiRouter.get('/admin/bookings', checkAdminAuth, (req: Request, res: Response) =
     const params: any[] = [];
 
     if (search) {
-      query += ` AND (b.booking_number LIKE ? OR b.customer_name LIKE ? OR b.customer_phone LIKE ?)`;
+      query += ` AND (b.booking_number LIKE ? OR b.customer_name LIKE ? OR b.customer_phone LIKE ? OR b.provider_transaction_id LIKE ?)`;
       const s = `%${search}%`;
-      params.push(s, s, s);
+      params.push(s, s, s, s);
     }
     if (status) {
       query += ` AND b.booking_status = ?`;
       params.push(status);
+    }
+    if (paymentStatus) {
+      query += ` AND b.payment_status = ?`;
+      params.push(paymentStatus);
     }
     if (service) {
       query += ` AND b.service_type = ?`;
@@ -957,32 +1949,62 @@ apiRouter.get('/admin/bookings', checkAdminAuth, (req: Request, res: Response) =
       params.push(city);
     }
 
-    query += ` ORDER BY b.created_at DESC LIMIT 100`;
+    query += ` ORDER BY b.created_at DESC LIMIT 150`;
 
-    const rows = db.prepare(query).all(...params);
+    const rows = await dbAdapter.all(query, params);
     res.json({ success: true, data: rows });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Admin: Ubah status booking / assign driver manual
-apiRouter.patch('/admin/bookings/:id', checkAdminAuth, (req: Request, res: Response) => {
+// Admin: Ubah status operasional / assign driver / batalkan booking (TIDAK boleh ubah payment_status ke 'paid' secara manual!)
+apiRouter.patch('/admin/bookings/:id', checkAdminAuth, async (req: Request, res: Response) => {
   const { id } = req.params;
-  const { bookingStatus, paymentStatus, assignedDriverId, assignedVehicleId } = req.body;
+  const { bookingStatus, paymentStatus, assignedDriverId, assignedVehicleId, adminNotes } = req.body || {};
 
   try {
+    const existing = await dbAdapter.get<any>(
+      `SELECT * FROM bookings WHERE id = ? OR booking_number = ?`,
+      [id, id]
+    );
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Booking tidak ditemukan.' });
+    }
+
+    // Security safeguard (Section 7): Admin CANNOT arbitrarily flip an unpaid booking to 'paid'
+    if (paymentStatus === 'paid' && existing.payment_status !== 'paid') {
+      return res.status(403).json({
+        success: false,
+        message:
+          'Status pembayaran LUNAS (paid) hanya dapat diubah secara otomatis melalui webhook resmi ArtoPay yang terverifikasi.',
+      });
+    }
+
     const fields: string[] = [];
     const params: any[] = [];
 
     if (bookingStatus !== undefined) {
+      // Allow operational updates & authorized cancellation
+      if (bookingStatus === 'confirmed' && existing.payment_status !== 'paid') {
+        return res.status(403).json({
+          success: false,
+          message: 'Booking belum lunas di ArtoPay sehingga tidak dapat dikonfirmasi secara manual.',
+        });
+      }
       fields.push('booking_status = ?');
       params.push(bookingStatus);
+
+      // If admin cancels an unpaid booking, cancel its ArtoPay Payment Link too
+      if (bookingStatus === 'cancelled' && existing.payment_status !== 'paid') {
+        fields.push('payment_status = ?');
+        params.push('cancelled');
+        if (existing.payment_link_id) {
+          await cancelArtoPayPaymentLink(existing.payment_link_id);
+        }
+      }
     }
-    if (paymentStatus !== undefined) {
-      fields.push('payment_status = ?');
-      params.push(paymentStatus);
-    }
+
     if (assignedDriverId !== undefined) {
       fields.push('assigned_driver_id = ?');
       params.push(assignedDriverId);
@@ -991,20 +2013,30 @@ apiRouter.patch('/admin/bookings/:id', checkAdminAuth, (req: Request, res: Respo
       fields.push('assigned_vehicle_id = ?');
       params.push(assignedVehicleId);
     }
-    if (req.body.adminConfirmed || bookingStatus === 'confirmed') {
-      fields.push('admin_confirmed_at = ?');
-      params.push(new Date().toISOString());
-    }
-    if (req.body.adminNotes !== undefined) {
+    if (adminNotes !== undefined) {
       fields.push('admin_notes = ?');
-      params.push(req.body.adminNotes);
+      params.push(adminNotes);
+    }
+
+    if (fields.length === 0) {
+      return res.status(400).json({ success: false, message: 'Tidak ada perubahan yang valid untuk disimpan.' });
     }
 
     fields.push('updated_at = ?');
     params.push(new Date().toISOString());
-    params.push(id);
+    params.push(existing.id);
 
-    db.prepare(`UPDATE bookings SET ${fields.join(', ')} WHERE id = ?`).run(...params);
+    await dbAdapter.run(`UPDATE bookings SET ${fields.join(', ')} WHERE id = ?`, params);
+
+    await dbAdapter.run(
+      `INSERT INTO audit_logs (id, actor, action, details) VALUES (?, ?, ?, ?)`,
+      [
+        `LOG-${crypto.randomUUID()}`,
+        'Admin',
+        'ADMIN_BOOKING_UPDATE',
+        `Admin memperbarui booking ${existing.booking_number}: bookingStatus=${bookingStatus || '-'}, notes=${adminNotes || '-'}`,
+      ]
+    );
 
     res.json({ success: true, message: 'Status booking berhasil diperbarui.' });
   } catch (error: any) {
@@ -1012,95 +2044,125 @@ apiRouter.patch('/admin/bookings/:id', checkAdminAuth, (req: Request, res: Respo
   }
 });
 
-// Admin: Konfirmasi Pembayaran dan Jadwal Khusus
-apiRouter.post('/admin/bookings/:id/confirm-payment', checkAdminAuth, (req: Request, res: Response) => {
+// Admin: Batalkan Booking secara sah (melepas unit & membatalkan Payment Link jika belum dibayar)
+apiRouter.post('/admin/bookings/:id/cancel', checkAdminAuth, async (req: Request, res: Response) => {
   const { id } = req.params;
-  const { notes } = req.body;
-  try {
-    const now = new Date().toISOString();
-    db.prepare(`
-      UPDATE bookings 
-      SET payment_status = 'paid',
-          booking_status = 'confirmed',
-          admin_confirmed_at = ?,
-          admin_notes = ?,
-          updated_at = ?
-      WHERE id = ? OR booking_number = ?
-    `).run(now, notes || 'Pembayaran dan jadwal terkonfirmasi oleh Admin', now, id, id);
+  const { reason } = req.body || {};
 
-    res.json({ success: true, message: 'Pembayaran dan jadwal berhasil dikonfirmasi oleh Admin.' });
+  try {
+    const existing = await dbAdapter.get<any>(
+      `SELECT * FROM bookings WHERE id = ? OR booking_number = ?`,
+      [id, id]
+    );
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Booking tidak ditemukan.' });
+    }
+
+    if (existing.payment_status !== 'paid' && existing.payment_link_id) {
+      await cancelArtoPayPaymentLink(existing.payment_link_id);
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextPaymentStatus = existing.payment_status === 'paid' ? 'paid' : 'cancelled';
+    await dbAdapter.run(
+      `UPDATE bookings
+       SET booking_status = 'cancelled',
+           payment_status = ?,
+           admin_notes = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      [nextPaymentStatus, reason || 'Dibatalkan oleh Admin', nowIso, existing.id]
+    );
+
+    await dbAdapter.run(
+      `INSERT INTO audit_logs (id, actor, action, details) VALUES (?, ?, ?, ?)`,
+      [
+        `LOG-${crypto.randomUUID()}`,
+        'Admin',
+        'ADMIN_BOOKING_CANCELLED',
+        `Admin membatalkan booking ${existing.booking_number}. Alasan: ${reason || '-'}`,
+      ]
+    );
+
+    res.json({ success: true, message: 'Booking berhasil dibatalkan dan jadwal armada dilepaskan.' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Module 6: Konfirmasi Driver Board (Malam sebelum hari H)
-apiRouter.get('/admin/driver-dispatch', checkAdminAuth, (req: Request, res: Response) => {
+// Blocked legacy manual payment verification endpoint (Section 7 & 10)
+apiRouter.post('/admin/bookings/:id/confirm-payment', checkAdminAuth, async (_req: Request, res: Response) => {
+  return res.status(403).json({
+    success: false,
+    message:
+      'Konfirmasi pembayaran manual oleh admin telah dinonaktifkan. Status lunas hanya ditetapkan otomatis setelah webhook ArtoPay terverifikasi.',
+  });
+});
+
+// Module 6: Konfirmasi Driver Board
+apiRouter.get('/admin/driver-dispatch', checkAdminAuth, async (req: Request, res: Response) => {
   const tomorrowStr = getLocalDateString(1);
   const { date } = req.query as { date?: string };
   const targetDate = date || tomorrowStr;
 
   try {
-    const dispatches = db.prepare(`
-      SELECT b.id, b.booking_number, b.service_type, b.city, b.booking_date, b.booking_time,
-             b.customer_name, b.customer_phone, b.pickup_address, b.dropoff_address,
-             b.duration_hours, b.booking_status, b.driver_status, b.driver_confirmed_at,
-             v.model as vehicle_model, v.plate_number,
-             d.id as driver_id, d.name as driver_name, d.phone as driver_phone
-      FROM bookings b
-      LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
-      LEFT JOIN drivers d ON b.assigned_driver_id = d.id
-      WHERE b.booking_date = ? 
-        AND b.payment_status = 'paid'
-        AND b.booking_status != 'cancelled'
-      ORDER BY b.booking_time ASC
-    `).all(targetDate);
+    const dispatches = await dbAdapter.all(
+      `SELECT b.id, b.booking_number, b.service_type, b.city, b.booking_date, b.booking_time,
+              b.customer_name, b.customer_phone, b.pickup_address, b.dropoff_address,
+              b.duration_hours, b.booking_status, b.driver_status, b.driver_confirmed_at,
+              v.model as vehicle_model, v.plate_number,
+              d.id as driver_id, d.name as driver_name, d.phone as driver_phone
+       FROM bookings b
+       LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
+       LEFT JOIN drivers d ON b.assigned_driver_id = d.id
+       WHERE b.booking_date = ?
+         AND b.payment_status = 'paid'
+         AND b.booking_status != 'cancelled'
+       ORDER BY b.booking_time ASC`,
+      [targetDate]
+    );
 
-    res.json({
-      success: true,
-      date: targetDate,
-      data: dispatches
-    });
+    res.json({ success: true, date: targetDate, data: dispatches });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
 // Module 7: Pengaturan Harga & Sistem
-apiRouter.post('/admin/pricing/update', checkAdminAuth, (req: Request, res: Response) => {
-  const { id, price, overtimeRate, extraKmRate } = req.body;
-  if (!id || price === undefined) {
-    return res.status(400).json({ success: false, message: 'ID tarif dan harga baru wajib diisi.' });
+apiRouter.post('/admin/pricing/update', checkAdminAuth, async (req: Request, res: Response) => {
+  const { id, price, overtimeRate, extraKmRate } = req.body || {};
+  if (!id || price === undefined || Number(price) <= 0) {
+    return res.status(400).json({ success: false, message: 'ID tarif dan harga baru yang valid wajib diisi.' });
   }
 
   try {
-    db.prepare(`
-      UPDATE rental_pricing 
-      SET price = ?, 
-          overtime_rate_per_hour = COALESCE(?, overtime_rate_per_hour),
-          extra_km_rate = COALESCE(?, extra_km_rate)
-      WHERE id = ?
-    `).run(Number(price), overtimeRate ? Number(overtimeRate) : null, extraKmRate ? Number(extraKmRate) : null, id);
-
+    await dbAdapter.run(
+      `UPDATE rental_pricing
+       SET price = ?,
+           overtime_rate_per_hour = COALESCE(?, overtime_rate_per_hour),
+           extra_km_rate = COALESCE(?, extra_km_rate)
+       WHERE id = ?`,
+      [Number(price), overtimeRate ? Number(overtimeRate) : null, extraKmRate ? Number(extraKmRate) : null, id]
+    );
     res.json({ success: true, message: 'Harga rental berhasil diperbarui.' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-apiRouter.post('/admin/settings/update', checkAdminAuth, (req: Request, res: Response) => {
-  const { key, value } = req.body;
+apiRouter.post('/admin/settings/update', checkAdminAuth, async (req: Request, res: Response) => {
+  const { key, value } = req.body || {};
   if (!key || value === undefined) {
     return res.status(400).json({ success: false, message: 'Key dan Value wajib diisi.' });
   }
 
   try {
-    db.prepare(`
-      INSERT INTO system_settings (key, value, updated_at) 
-      VALUES (?, ?, CURRENT_TIMESTAMP)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
-    `).run(key, String(value));
-
+    await dbAdapter.run(
+      `INSERT INTO system_settings (key, value, updated_at)
+       VALUES (?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
+      [String(key), String(value)]
+    );
     res.json({ success: true, message: `Pengaturan ${key} berhasil disimpan.` });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -1108,38 +2170,36 @@ apiRouter.post('/admin/settings/update', checkAdminAuth, (req: Request, res: Res
 });
 
 // Module 8: Laporan & Ekspor
-apiRouter.get('/admin/reports', checkAdminAuth, (req: Request, res: Response) => {
+apiRouter.get('/admin/reports', checkAdminAuth, async (_req: Request, res: Response) => {
   try {
-    // Ringkasan per model kendaraan
-    const vehicleStats = db.prepare(`
-      SELECT v.model, count(b.id) as trip_count, COALESCE(SUM(b.total_amount), 0) as total_revenue
-      FROM vehicles v
-      LEFT JOIN bookings b ON v.id = b.assigned_vehicle_id AND b.payment_status = 'paid'
-      GROUP BY v.model
-    `).all();
+    const vehicleStats = await dbAdapter.all(
+      `SELECT v.model, count(b.id) as trip_count, COALESCE(SUM(b.total_amount), 0) as total_revenue
+       FROM vehicles v
+       LEFT JOIN bookings b ON v.id = b.assigned_vehicle_id AND b.payment_status = 'paid'
+       GROUP BY v.model`
+    );
 
-    // Ringkasan per kota
-    const cityStats = db.prepare(`
-      SELECT city, count(id) as count, COALESCE(SUM(total_amount), 0) as revenue
-      FROM bookings
-      WHERE payment_status = 'paid'
-      GROUP BY city
-    `).all();
+    const cityStats = await dbAdapter.all(
+      `SELECT city, count(id) as count, COALESCE(SUM(total_amount), 0) as revenue
+       FROM bookings
+       WHERE payment_status = 'paid'
+       GROUP BY city`
+    );
 
-    // 20 Transaksi terakhir
-    const transactions = db.prepare(`
-      SELECT booking_number, service_type, customer_name, total_amount, payment_method, 
-             payment_status, booking_status, created_at, paid_at
-      FROM bookings
-      ORDER BY created_at DESC
-      LIMIT 50
-    `).all();
+    const transactions = await dbAdapter.all(
+      `SELECT booking_number, service_type, customer_name, total_amount, payment_provider,
+              payment_method, provider_transaction_id, payment_status, booking_status,
+              webhook_status, created_at, COALESCE(payment_paid_at, paid_at) as paid_at
+       FROM bookings
+       ORDER BY created_at DESC
+       LIMIT 50`
+    );
 
     res.json({
       success: true,
       vehicleStats,
       cityStats,
-      transactions
+      transactions,
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -1150,25 +2210,23 @@ apiRouter.get('/admin/reports', checkAdminAuth, (req: Request, res: Response) =>
 // 9. ULASAN PELANGGAN & MODERASI ADMIN
 // -------------------------------------------------------------
 
-// Publik: Ambil semua ulasan yang sudah dipublish admin
-apiRouter.get('/reviews', (req: Request, res: Response) => {
+apiRouter.get('/reviews', async (_req: Request, res: Response) => {
   try {
-    const reviews = db.prepare(`
-      SELECT id, customer_name, location, rating, comment, status, created_at
-      FROM reviews
-      WHERE status = 'published'
-      ORDER BY created_at DESC
-    `).all();
+    const reviews = await dbAdapter.all(
+      `SELECT id, customer_name, location, rating, comment, status, created_at
+       FROM reviews
+       WHERE status = 'published'
+       ORDER BY created_at DESC`
+    );
     res.json({ success: true, data: reviews });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Publik: Kirim ulasan baru (status otomatis 'pending' untuk diverifikasi admin)
-apiRouter.post('/reviews', (req: Request, res: Response) => {
+apiRouter.post('/reviews', async (req: Request, res: Response) => {
   try {
-    const { customerName, location, rating, comment } = req.body;
+    const { customerName, location, rating, comment } = req.body || {};
     const cleanName = typeof customerName === 'string' ? customerName.trim() : '';
     const cleanLocation = typeof location === 'string' && location.trim() ? location.trim() : 'Surabaya';
     const cleanComment = typeof comment === 'string' ? comment.trim() : '';
@@ -1185,45 +2243,40 @@ apiRouter.post('/reviews', (req: Request, res: Response) => {
     }
 
     const id = `REV-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-    db.prepare(`
-      INSERT INTO reviews (id, customer_name, location, rating, comment, status)
-      VALUES (?, ?, ?, ?, ?, 'pending')
-    `).run(id, cleanName, cleanLocation, cleanRating, cleanComment);
+    await dbAdapter.run(
+      `INSERT INTO reviews (id, customer_name, location, rating, comment, status)
+       VALUES (?, ?, ?, ?, ?, 'pending')`,
+      [id, cleanName, cleanLocation, cleanRating, cleanComment]
+    );
 
     res.json({
       success: true,
       message: 'Terima kasih! Ulasan Anda telah dikirim dan menunggu persetujuan admin sebelum ditampilkan.',
-      data: { id, status: 'pending' }
+      data: { id, status: 'pending' },
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Admin: Ambil semua ulasan (pending di atas, lalu published)
-apiRouter.get('/admin/reviews', checkAdminAuth, (req: Request, res: Response) => {
+apiRouter.get('/admin/reviews', checkAdminAuth, async (_req: Request, res: Response) => {
   try {
-    const reviews = db.prepare(`
-      SELECT id, customer_name, location, rating, comment, status, created_at
-      FROM reviews
-      ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC
-    `).all();
+    const reviews = await dbAdapter.all(
+      `SELECT id, customer_name, location, rating, comment, status, created_at
+       FROM reviews
+       ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC`
+    );
     res.json({ success: true, data: reviews });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Admin: Publish (atau ubah status) ulasan
-apiRouter.patch('/admin/reviews/:id/publish', checkAdminAuth, (req: Request, res: Response) => {
+apiRouter.patch('/admin/reviews/:id/publish', checkAdminAuth, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const targetStatus = req.body?.status === 'pending' ? 'pending' : 'published';
-    const result = db.prepare(`
-      UPDATE reviews
-      SET status = ?
-      WHERE id = ?
-    `).run(targetStatus, id);
+    const result = await dbAdapter.run(`UPDATE reviews SET status = ? WHERE id = ?`, [targetStatus, id]);
 
     if (result.changes === 0) {
       return res.status(404).json({ success: false, message: 'Ulasan tidak ditemukan.' });
@@ -1231,18 +2284,17 @@ apiRouter.patch('/admin/reviews/:id/publish', checkAdminAuth, (req: Request, res
 
     res.json({
       success: true,
-      message: targetStatus === 'published' ? 'Ulasan berhasil dipublish.' : 'Ulasan dikembalikan ke daftar tunggu.'
+      message: targetStatus === 'published' ? 'Ulasan berhasil dipublish.' : 'Ulasan dikembalikan ke daftar tunggu.',
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Admin: Hapus ulasan
-apiRouter.delete('/admin/reviews/:id', checkAdminAuth, (req: Request, res: Response) => {
+apiRouter.delete('/admin/reviews/:id', checkAdminAuth, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const result = db.prepare(`DELETE FROM reviews WHERE id = ?`).run(id);
+    const result = await dbAdapter.run(`DELETE FROM reviews WHERE id = ?`, [id]);
     if (result.changes === 0) {
       return res.status(404).json({ success: false, message: 'Ulasan tidak ditemukan.' });
     }

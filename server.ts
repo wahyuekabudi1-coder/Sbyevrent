@@ -4,7 +4,7 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { apiRouter } from './server/routes.ts';
-import { initDatabase } from './server/db.ts';
+import { ensureDatabaseReady, getDatabaseMode } from './server/db.ts';
 
 dotenv.config();
 
@@ -14,12 +14,19 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
-// Middleware
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ limit: '10mb', extended: true }));
+// CRITICAL: Receive exact raw body bytes for ArtoPay HMAC-SHA256 X-Signature verification
+app.use('/api/webhooks/artopay', express.raw({ type: '*/*', limit: '2mb' }));
 
-// Inisialisasi Database SQLite
-initDatabase();
+// Standard JSON & URL-encoded middleware with rawBody backup
+app.use(
+  express.json({
+    limit: '10mb',
+    verify: (req: any, _res, buf) => {
+      req.rawBody = Buffer.from(buf);
+    },
+  })
+);
+app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
 // -------------------------------------------------------------
 // SEO: Sitemap XML & Robots.txt
@@ -85,6 +92,8 @@ app.use('/api', apiRouter);
 
 // Setup Vite middleware in dev or static files in production
 async function startServer() {
+  await ensureDatabaseReady();
+
   const isProduction = process.env.NODE_ENV === 'production';
 
   if (!isProduction) {
@@ -98,14 +107,14 @@ async function startServer() {
     const distPath = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
       app.use(express.static(distPath));
-      app.get('*', (req, res) => {
+      app.get('*', (_req, res) => {
         res.sendFile(path.resolve(distPath, 'index.html'));
       });
     }
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[SURABAYA EV RENT] Server running on http://0.0.0.0:${PORT}`);
+    console.log(`[SURABAYA EV RENT] Server running on http://0.0.0.0:${PORT} (DB: ${getDatabaseMode()})`);
   });
 }
 

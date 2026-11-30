@@ -263,19 +263,19 @@ export const CustomerReviews: React.FC = () => {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
         {/* Header Section */}
         <div className="text-center max-w-2xl mx-auto mb-8 sm:mb-10">
-          <div className="inline-flex items-center justify-center gap-2 mb-2">
+          <div className="inline-flex items-center justify-center gap-2 mb-2.5">
             <LiveryStripe variant="compact" />
-            <div className="inline-flex items-center gap-1.5 bg-white px-3 py-1 rounded-full border border-slate-200 text-slate-700 text-[11px] font-bold shadow-2xs font-mono">
+            <div className="inline-flex items-center gap-1.5 bg-white px-3 py-1 rounded-full border border-slate-200 text-slate-700 type-caption shadow-2xs">
               <ShieldCheck className="w-3.5 h-3.5 text-brand-teal" />
               <span>Pengalaman Nyata Pelanggan</span>
             </div>
             <LiveryStripe variant="compact" className="rotate-180" />
           </div>
 
-          <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-brand-primary">
-            ULASAN PELANGGAN SURABAYA EV RENT
+          <h2 className="type-h2 text-brand-primary">
+            Ulasan Pelanggan Surabaya EV Rent
           </h2>
-          <p className="text-xs sm:text-sm text-slate-600 mt-2 font-medium">
+          <p className="type-body text-slate-600 mt-2">
             Cerita asli dari pengguna layanan rental mobil listrik kami di Surabaya dan Sidoarjo.
           </p>
         </div>
@@ -338,14 +338,14 @@ export const CustomerReviews: React.FC = () => {
                         {/* Header Identitas & Rating */}
                         <div className="flex items-start justify-between gap-2 pb-3 mb-3 border-b border-slate-100">
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="w-9 h-9 rounded-full bg-brand-mint text-brand-teal font-black text-xs flex items-center justify-center border border-brand-teal/20 shrink-0">
+                            <div className="w-9 h-9 rounded-full bg-brand-mint text-brand-teal font-display font-bold text-xs flex items-center justify-center border border-brand-teal/20 shrink-0">
                               {getInitials(item.customer_name)}
                             </div>
                             <div className="min-w-0">
-                              <h3 className="text-xs sm:text-sm font-bold text-slate-900 truncate leading-tight">
+                              <h3 className="font-display text-sm font-semibold text-slate-900 truncate leading-snug tracking-[-0.01em]">
                                 {item.customer_name}
                               </h3>
-                              <span className="text-[11px] text-slate-500 font-medium block truncate">
+                              <span className="type-caption text-slate-500 block truncate">
                                 {item.location}
                               </span>
                             </div>
@@ -368,17 +368,17 @@ export const CustomerReviews: React.FC = () => {
                           </div>
                         </div>
 
-                        {/* Isi Ulasan */}
-                        <p className="text-xs text-slate-600 leading-relaxed font-normal">
+                        {/* Isi Ulasan — Inter 400, 13-14px, lh 1.5 */}
+                        <p className="type-body-sm text-slate-600">
                           &ldquo;{item.comment}&rdquo;
                         </p>
                       </div>
 
-                      <div className="mt-3.5 pt-2.5 border-t border-slate-100 flex items-center justify-between text-[10px]">
-                        <span className="font-semibold text-brand-teal">
+                      <div className="mt-3.5 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
+                        <span className="font-sans font-medium text-brand-teal">
                           Rental Mobil Listrik
                         </span>
-                        <span className="text-slate-400 font-medium">
+                        <span className="font-sans text-slate-400 font-normal">
                           Terverifikasi
                         </span>
                       </div>
@@ -419,20 +419,20 @@ export const CustomerReviews: React.FC = () => {
         )}
 
         {/* Form Tulis Ulasan (Masuk ke Moderasi Admin terlebih dahulu) */}
-        <div className="mt-10 sm:mt-12 max-w-2xl mx-auto bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs">
-          <div className="mb-4">
-            <h3 className="text-base sm:text-lg font-extrabold text-brand-primary">
+        <div className="mt-10 sm:mt-12 max-w-2xl mx-auto bg-white rounded-2xl border border-slate-200 p-5 sm:p-7 shadow-xs">
+          <div className="mb-5">
+            <h3 className="type-h3 text-brand-primary">
               Bagikan Pengalaman Anda
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="type-body-sm text-slate-500 mt-1">
               Ulasan yang dikirim akan ditinjau terlebih dahulu oleh admin Surabaya EV Rent sebelum ditampilkan.
             </p>
           </div>
 
-          <form onSubmit={handleReviewSubmit} className="space-y-3.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <form onSubmit={handleReviewSubmit} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
+                <label className="block type-label text-slate-700 mb-1.5">
                   Nama Lengkap
                 </label>
                 <input
@@ -442,12 +442,12 @@ export const CustomerReviews: React.FC = () => {
                   value={customerName}
                   onChange={e => setCustomerName(e.target.value)}
                   placeholder="Contoh: Budi Santoso"
-                  className="w-full px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-brand-teal text-slate-900 bg-white"
+                  className="w-full px-3.5 py-2.5 type-input rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-brand-teal text-slate-900 bg-white"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
+                <label className="block type-label text-slate-700 mb-1.5">
                   Wilayah / Kota
                 </label>
                 <input
@@ -456,13 +456,13 @@ export const CustomerReviews: React.FC = () => {
                   value={location}
                   onChange={e => setLocation(e.target.value)}
                   placeholder="Contoh: Surabaya Barat / Sidoarjo"
-                  className="w-full px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-brand-teal text-slate-900 bg-white"
+                  className="w-full px-3.5 py-2.5 type-input rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-brand-teal text-slate-900 bg-white"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+              <label className="block type-label text-slate-700 mb-1.5">
                 Penilaian Layanan
               </label>
               <div className="flex items-center gap-1.5">
@@ -493,14 +493,14 @@ export const CustomerReviews: React.FC = () => {
                     </span>
                   );
                 })}
-                <span className="text-xs font-bold text-slate-600 ml-1">
+                <span className="font-display text-sm font-bold text-slate-700 ml-1.5 num-tabular">
                   {rating} / 5
                 </span>
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
+              <label className="block type-label text-slate-700 mb-1.5">
                 Ulasan Anda
               </label>
               <textarea
@@ -510,19 +510,19 @@ export const CustomerReviews: React.FC = () => {
                 value={comment}
                 onChange={e => setComment(e.target.value)}
                 placeholder="Ceritakan pengalaman Anda menggunakan armada mobil listrik Surabaya EV Rent..."
-                className="w-full px-3.5 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-brand-teal text-slate-900 bg-white resize-none"
+                className="w-full px-3.5 py-2.5 type-input rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-brand-teal text-slate-900 bg-white resize-none"
               />
             </div>
 
             {submitError && (
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 type-body-sm flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{submitError}</span>
               </div>
             )}
 
             {submitSuccess && (
-              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 type-body-sm flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
                 <span>{submitSuccess}</span>
               </div>
@@ -531,7 +531,7 @@ export const CustomerReviews: React.FC = () => {
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 text-xs sm:text-sm font-bold text-white bg-brand-teal hover:bg-brand-teal-hover disabled:opacity-60 rounded-xl shadow-xs transition-colors cursor-pointer min-h-[44px]"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 type-btn text-white bg-brand-teal hover:bg-brand-teal-hover disabled:opacity-60 rounded-xl shadow-xs transition-colors cursor-pointer min-h-[46px]"
             >
               {isSubmitting ? (
                 <>

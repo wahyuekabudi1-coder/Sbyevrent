@@ -79,11 +79,6 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
 
   const addressInputRef = useRef<HTMLDivElement>(null);
 
-  // Kode Unik Acak (Tidak lebih dari Rp300, utamakan 100-200 rupiah)
-  const [uniqueCode] = useState<number>(() =>
-    Math.random() < 0.7 ? Math.floor(101 + Math.random() * 99) : Math.floor(201 + Math.random() * 98)
-  );
-
   // State Pesanan & Pembayaran
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -246,7 +241,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
   };
 
   const basePrice = calculateBasePrice();
-  const totalAmount = basePrice + uniqueCode;
+  const totalAmount = basePrice;
 
   // Navigasi Langkah
   const handleProceedFromStep1 = () => {
@@ -292,7 +287,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
     setStep(4);
   };
 
-  // Submit Order & Buka Modal Pembayaran QRIS Resmi
+  // Submit Order & Buka Konfirmasi Pembayaran ArtoPay
   const handleConfirmAndPay = async () => {
     setIsSubmitting(true);
     setErrorMsg(null);
@@ -308,7 +303,6 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
         customerPhone,
         pickupAddress,
         notes: notes.trim() ? notes : undefined,
-        uniqueCode,
         passengerCount: 1
       });
 
@@ -328,7 +322,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
           <div className="flex items-center gap-3">
             <button
               onClick={onBackHome}
-              className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors flex items-center gap-1.5 text-xs font-bold cursor-pointer min-h-[40px]"
+              className="p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors flex items-center gap-1.5 type-btn-sm cursor-pointer min-h-[40px]"
             >
               <ArrowLeft className="w-4 h-4" />
               <span className="hidden sm:inline">Beranda</span>
@@ -340,7 +334,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
           <div className="flex items-center gap-2">
             <button
               onClick={() => onOpenTracker('')}
-              className="text-xs font-bold text-slate-600 hover:text-brand-teal py-1.5 px-3 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+              className="type-btn-sm text-slate-600 hover:text-brand-teal py-1.5 px-3 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
             >
               Cek Status Booking
             </button>
@@ -349,7 +343,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-2xl w-full mx-auto px-4 sm:px-6 py-4 sm:py-6 space-y-4">
+      <main className="flex-1 max-w-2xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-4">
         {/* Progress Tracker / Step Indicator (1 s.d 4) */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs p-3.5 sm:p-4">
           <div className="flex items-center justify-between max-w-md mx-auto">
@@ -362,7 +356,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
               <React.Fragment key={s.num}>
                 <div className="flex flex-col items-center gap-1">
                   <div
-                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center font-bold text-xs transition-colors ${
+                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center font-display font-bold text-xs num-tabular transition-colors ${
                       step >= s.num
                         ? 'bg-brand-teal text-white shadow-2xs'
                         : 'bg-slate-100 text-slate-400'
@@ -370,8 +364,8 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                   >
                     {step > s.num ? <Check className="w-3.5 h-3.5" /> : s.num}
                   </div>
-                  <span className={`text-[10px] font-bold ${
-                    step === s.num ? 'text-brand-primary' : 'text-slate-400'
+                  <span className={`font-sans text-[11px] sm:text-xs font-medium ${
+                    step === s.num ? 'text-brand-primary font-semibold' : 'text-slate-400'
                   }`}>
                     {s.label}
                   </span>
@@ -390,10 +384,10 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
 
         {/* Banner Alert Pesan Error jika ada */}
         {errorMsg && (
-          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm flex items-start gap-2.5">
+          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 type-body-sm flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
             <div className="flex-1">
-              <p className="font-bold">Perhatian</p>
+              <p className="font-display font-bold">Perhatian</p>
               <p>{errorMsg}</p>
             </div>
           </div>
@@ -403,15 +397,15 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
         {/* TAHAP 1: PEMILIHAN KOTA & JADWAL TANGGAL/JAM (H-1)       */}
         {/* ======================================================== */}
         {step === 1 && (
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-              <div className="flex items-center gap-2">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5">
+            <div className="flex items-center justify-between pb-3.5 border-b border-slate-200">
+              <div className="flex items-center gap-2.5">
                 <LiveryStripe variant="compact" />
                 <div>
-                  <h1 className="text-base sm:text-lg font-black text-brand-primary tracking-tight">
+                  <h1 className="type-h3 text-brand-primary">
                     Pilih Kota &amp; Jadwal Rental
                   </h1>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="type-body-sm text-slate-500 mt-0.5">
                     Layanan resmi pemesanan rental mobil listrik minimal H-1
                   </p>
                 </div>
@@ -420,7 +414,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
 
             {/* Pilihan Wilayah: Dropdown Surabaya atau Sidoarjo */}
             <div className="space-y-1.5">
-              <label className="block text-xs sm:text-sm font-bold text-brand-primary">
+              <label className="block type-label text-brand-primary">
                 Pilih Wilayah Layanan <span className="text-rose-600">*</span>
               </label>
               <div className="relative">
@@ -428,7 +422,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                 <select
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
-                  className="w-full h-11 pl-10 pr-3.5 rounded-xl border-2 border-brand-teal/40 bg-white font-bold text-xs sm:text-sm text-brand-primary focus:outline-none focus:border-brand-teal shadow-2xs cursor-pointer"
+                  className="w-full h-11 pl-10 pr-3.5 rounded-xl border-2 border-brand-teal/40 bg-white type-input font-medium text-brand-primary focus:outline-none focus:border-brand-teal shadow-2xs cursor-pointer"
                 >
                   <option value="">-- Pilih Wilayah Pemesanan (Surabaya / Sidoarjo) --</option>
                   <option value="Surabaya">Surabaya</option>
@@ -436,22 +430,22 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                 </select>
               </div>
               {!city && (
-                <span className="text-[11px] text-amber-700 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200 inline-block font-medium">
+                <span className="type-helper text-amber-800 bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-200 inline-block font-medium">
                   Pilih wilayah di dropdown terlebih dahulu untuk mengaktifkan jadwal dan tombol lanjut.
                 </span>
               )}
             </div>
 
             {/* Tanggal & Jam (Tidak berfungsi / Disabled jika wilayah belum dipilih) */}
-            <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 transition-opacity ${
+            <div className={`grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 transition-opacity ${
               !city ? 'opacity-40 pointer-events-none' : 'opacity-100'
             }`}>
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-brand-primary">
+              <div className="space-y-1.5">
+                <label className="block type-label text-brand-primary">
                   Tanggal Sewa (Minimal H-1) <span className="text-rose-600">*</span>
                 </label>
                 <div className="relative">
-                  <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
+                  <Calendar className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                   <input
                     type="date"
                     required
@@ -459,24 +453,24 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                     min={tomorrowStr}
                     value={date}
                     onChange={(e) => setDate(e.target.value)}
-                    className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-300 text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-brand-teal shadow-2xs font-semibold disabled:bg-slate-100 disabled:cursor-not-allowed"
+                    className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-300 type-input text-slate-900 focus:outline-none focus:border-brand-teal shadow-2xs font-medium num-tabular disabled:bg-slate-100 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-brand-primary">
+              <div className="space-y-1.5">
+                <label className="block type-label text-brand-primary">
                   Jam Mulai Penjemputan <span className="text-rose-600">*</span>
                 </label>
                 <div className="relative">
-                  <Clock className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
+                  <Clock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                   <input
                     type="time"
                     required
                     disabled={!city}
                     value={time}
                     onChange={(e) => setTime(e.target.value)}
-                    className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-300 text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-brand-teal shadow-2xs font-mono font-bold disabled:bg-slate-100 disabled:cursor-not-allowed"
+                    className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-300 type-input text-slate-900 focus:outline-none focus:border-brand-teal shadow-2xs font-semibold num-tabular disabled:bg-slate-100 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -487,7 +481,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
               <button
                 type="button"
                 onClick={onBackHome}
-                className="px-4 py-3 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 font-bold text-xs transition-colors cursor-pointer"
+                className="px-4 py-3 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 type-btn-sm transition-colors cursor-pointer"
               >
                 &larr; Beranda
               </button>
@@ -496,7 +490,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                 type="button"
                 onClick={handleProceedFromStep1}
                 disabled={!city}
-                className={`flex-1 sm:flex-initial px-6 py-3.5 rounded-xl font-bold text-sm shadow-xs transition-all flex items-center justify-center gap-2 ${
+                className={`flex-1 sm:flex-initial px-6 py-3.5 rounded-xl type-btn shadow-xs transition-all flex items-center justify-center gap-2 ${
                   !city
                     ? 'bg-slate-300 text-slate-500 cursor-not-allowed opacity-50'
                     : 'bg-brand-teal hover:bg-brand-teal-hover text-white cursor-pointer'
@@ -513,15 +507,15 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
         {/* TAHAP 2: ARMADA (TERKUNCI / MATI AGAR TIDAK SALAH) & DURASI */}
         {/* ======================================================== */}
         {step === 2 && (
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-              <div className="flex items-center gap-2">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5">
+            <div className="flex items-center justify-between pb-3.5 border-b border-slate-200">
+              <div className="flex items-center gap-2.5">
                 <LiveryStripe variant="compact" />
                 <div>
-                  <h1 className="text-base sm:text-lg font-black text-brand-primary tracking-tight">
+                  <h1 className="type-h3 text-brand-primary">
                     Pilih Armada &amp; Paket Durasi
                   </h1>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="type-body-sm text-slate-500 mt-0.5">
                     Pilih tipe mobil listrik VinFast yang Anda inginkan
                   </p>
                 </div>
@@ -530,7 +524,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
 
             {/* Armada Resmi: VinFast VF e34 */}
             <div className="space-y-2">
-              <label className="block text-xs sm:text-sm font-bold text-brand-primary">
+              <label className="block type-label text-brand-primary">
                 Armada Kendaraan Listrik Resmi <span className="text-rose-600">*</span>
               </label>
 
@@ -547,30 +541,33 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                       alt="VinFast VF e34"
                       className="w-full h-full object-cover"
                     />
-                    <span className="absolute bottom-1 right-1 text-[8px] font-bold px-1.5 py-0.5 rounded font-mono bg-brand-primary/90 text-brand-lime">
+                    <span className="absolute bottom-1 right-1 font-display text-[10px] font-bold px-1.5 py-0.5 rounded bg-brand-primary/90 text-brand-lime num-tabular">
                       VF e34
                     </span>
                   </div>
 
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-bold uppercase tracking-wider font-mono text-brand-teal">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="type-caption uppercase tracking-wider text-brand-teal">
                         Spacious Mid-SUV
                       </span>
-                      <span className="text-[9px] font-black uppercase text-emerald-800 bg-emerald-100 border border-emerald-300 px-1.5 py-0.5 rounded">
+                      <span className="font-sans text-[11px] font-semibold uppercase text-emerald-800 bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded">
                         Dipilih
                       </span>
                     </div>
-                    <h3 className="font-extrabold text-sm sm:text-base text-brand-primary truncate mt-0.5">
+                    <h3 className="font-display font-bold text-lg sm:text-[20px] leading-snug tracking-tight text-brand-primary truncate mt-0.5">
                       VinFast VF e34
                     </h3>
-                    <p className="text-[11px] mt-0.5 text-slate-500 line-clamp-1">
+                    <p className="type-helper mt-0.5 text-slate-600 line-clamp-1">
                       Maks. 3 Penumpang · Include Driver &amp; Listrik
                     </p>
-                    <div className="mt-1 flex items-center gap-1.5 text-[11px] font-extrabold text-brand-teal">
-                      <span>Mulai Rp290.000 (3 Jam)</span>
+                    <div className="mt-1.5 flex items-baseline flex-wrap gap-1.5">
+                      <span className="font-display text-sm sm:text-base font-extrabold text-brand-teal num-tabular">
+                        Mulai Rp290.000
+                      </span>
+                      <span className="type-price-unit text-slate-500">/ 3 jam</span>
                       {availability && (
-                        <span className={`font-mono font-bold text-[10px] ${
+                        <span className={`font-sans font-semibold text-xs num-tabular ${
                           (availability['VinFast VF e34']?.available ?? 0) > 0 ? 'text-emerald-700' : 'text-rose-600'
                         }`}>
                           · {(availability['VinFast VF e34']?.available ?? 0) > 0 ? `${availability['VinFast VF e34'].available} Unit Siaga` : 'Penuh'}
@@ -587,14 +584,14 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
             </div>
 
             {/* Dropdown Pilih Paket Durasi */}
-            <div className="space-y-1.5 pt-1">
-              <label className="block text-xs sm:text-sm font-bold text-brand-primary">
+            <div className="space-y-2 pt-1">
+              <label className="block type-label text-brand-primary">
                 Pilih Paket Durasi Rental <span className="text-rose-600">*</span>
               </label>
               <select
                 value={durationHours}
                 onChange={(e) => setDurationHours(Number(e.target.value))}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white font-bold text-xs sm:text-sm text-brand-primary focus:outline-none focus:border-brand-teal shadow-2xs cursor-pointer"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white type-input font-medium text-brand-primary focus:outline-none focus:border-brand-teal shadow-2xs cursor-pointer num-tabular"
               >
                 <option value={3}>
                   Paket 3 Jam — Rp{getPackagePrice(3).toLocaleString('id-ID')} (Termasuk Driver &amp; Listrik)
@@ -610,17 +607,20 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                 </option>
               </select>
 
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
                 <div>
-                  <span className="text-slate-500 text-[11px] block">Tarif Sewa Pokok:</span>
-                  <span className="text-base font-extrabold text-brand-teal font-mono">
-                    Rp{basePrice.toLocaleString('id-ID')}
-                  </span>
+                  <span className="type-caption text-slate-500 block">Tarif Sewa Pokok</span>
+                  <div className="flex items-baseline gap-1.5 mt-0.5">
+                    <span className="font-display text-xl sm:text-2xl font-extrabold text-brand-teal num-tabular tracking-tight">
+                      Rp{basePrice.toLocaleString('id-ID')}
+                    </span>
+                    <span className="type-price-unit text-slate-500">/ {durationHours} jam</span>
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-600 font-semibold flex items-center gap-2">
-                  <span className="text-brand-teal">✓ Driver</span>
+                <div className="type-caption text-slate-600 font-medium flex items-center gap-2 shrink-0">
+                  <span className="text-brand-teal font-semibold">✓ Driver</span>
                   <span>·</span>
-                  <span className="text-brand-teal">✓ Listrik</span>
+                  <span className="text-brand-teal font-semibold">✓ Listrik</span>
                 </div>
               </div>
             </div>
@@ -630,7 +630,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
               <button
                 type="button"
                 onClick={() => setStep(1)}
-                className="px-4 py-3 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 font-bold text-xs transition-colors cursor-pointer"
+                className="px-4 py-3 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 type-btn-sm transition-colors cursor-pointer"
               >
                 &larr; Ubah Kota &amp; Waktu
               </button>
@@ -638,7 +638,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
               <button
                 type="button"
                 onClick={handleProceedFromStep2}
-                className="flex-1 sm:flex-initial px-6 py-3.5 rounded-xl bg-brand-teal hover:bg-brand-teal-hover text-white font-bold text-sm shadow-xs transition-all cursor-pointer flex items-center justify-center gap-2"
+                className="flex-1 sm:flex-initial px-6 py-3.5 rounded-xl bg-brand-teal hover:bg-brand-teal-hover text-white type-btn shadow-xs transition-all cursor-pointer flex items-center justify-center gap-2"
               >
                 <span>Lanjut Isi Data &amp; Lokasi</span>
                 <ChevronRight className="w-4 h-4 text-brand-lime" />
@@ -651,15 +651,15 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
         {/* TAHAP 3: INFORMASI PEMESAN, ALAMAT & MAP TOGGLE           */}
         {/* ======================================================== */}
         {step === 3 && (
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-              <div className="flex items-center gap-2">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5">
+            <div className="flex items-center justify-between pb-3.5 border-b border-slate-200">
+              <div className="flex items-center gap-2.5">
                 <LiveryStripe variant="compact" />
                 <div>
-                  <h1 className="text-base sm:text-lg font-black text-brand-primary tracking-tight">
+                  <h1 className="type-h3 text-brand-primary">
                     Data Pemesan &amp; Titik Penjemputan
                   </h1>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="type-body-sm text-slate-500 mt-0.5">
                     Isi data diri dan alamat penjemputan Anda di {city}
                   </p>
                 </div>
@@ -667,37 +667,37 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
             </div>
 
             {/* Form Data Pemesan */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-brand-primary">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="block type-label text-brand-primary">
                   Nama Lengkap Pemesan <span className="text-rose-600">*</span>
                 </label>
                 <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
+                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                   <input
                     type="text"
                     required
                     placeholder="Contoh: Budi Santoso"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-300 text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-brand-teal shadow-2xs"
+                    className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-300 type-input text-slate-900 focus:outline-none focus:border-brand-teal shadow-2xs"
                   />
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="block text-xs font-bold text-brand-primary">
+              <div className="space-y-1.5">
+                <label className="block type-label text-brand-primary">
                   Nomor WhatsApp Aktif <span className="text-rose-600">*</span>
                 </label>
                 <div className="relative">
-                  <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
+                  <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                   <input
                     type="tel"
                     required
                     placeholder="Contoh: 081234567890"
                     value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
-                    className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-300 text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-brand-teal shadow-2xs font-mono"
+                    className="w-full h-11 pl-10 pr-3 rounded-xl border border-slate-300 type-input text-slate-900 focus:outline-none focus:border-brand-teal shadow-2xs num-tabular"
                   />
                 </div>
               </div>
@@ -705,8 +705,8 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
 
             {/* Input Alamat dengan Live Autocomplete Suggestions */}
             <div className="space-y-1.5" ref={addressInputRef}>
-              <div className="flex items-center justify-between">
-                <label className="text-xs sm:text-sm font-bold text-brand-primary flex items-center gap-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="type-label text-brand-primary flex items-center gap-1.5">
                   <MapPin className="w-4 h-4 text-brand-teal" />
                   <span>Alamat Lengkap Penjemputan</span>
                   <span className="text-rose-600">*</span>
@@ -717,7 +717,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                   type="button"
                   onClick={handleGetLiveLocation}
                   disabled={isLocatingGPS}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-brand-teal bg-brand-mint border border-brand-teal/25 hover:bg-brand-teal hover:text-white transition-all cursor-pointer shadow-2xs"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-display text-xs font-bold text-brand-teal bg-brand-mint border border-brand-teal/25 hover:bg-brand-teal hover:text-white transition-all cursor-pointer shadow-2xs"
                 >
                   {isLocatingGPS ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-teal" />
@@ -742,22 +742,22 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                   onFocus={() => {
                     if (pickupSuggestions.length > 0) setShowPickupDropdown(true);
                   }}
-                  className="w-full h-11 pl-9 pr-24 rounded-xl border border-slate-300 text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-brand-teal shadow-2xs"
+                  className="w-full h-11 pl-10 pr-28 rounded-xl border border-slate-300 type-input text-slate-900 focus:outline-none focus:border-brand-teal shadow-2xs"
                 />
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3.5 pointer-events-none" />
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5 pointer-events-none" />
 
                 {/* Tombol Toggle Peta */}
                 <button
                   type="button"
                   onClick={() => setShowPickupMap(!showPickupMap)}
-                  className="absolute right-2 top-2 h-7 px-2.5 rounded-lg text-[11px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors flex items-center gap-1 cursor-pointer"
+                  className="absolute right-2 top-1.5 h-8 px-2.5 rounded-lg font-display text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors flex items-center gap-1 cursor-pointer"
                 >
-                  <Map className="w-3 h-3 text-brand-teal" />
+                  <Map className="w-3.5 h-3.5 text-brand-teal" />
                   <span>{showPickupMap ? 'Tutup Peta' : 'Peta'}</span>
                 </button>
 
                 {isLoadingSuggestions && (
-                  <Loader2 className="w-4 h-4 animate-spin text-brand-teal absolute right-20 top-3.5" />
+                  <Loader2 className="w-4 h-4 animate-spin text-brand-teal absolute right-24 top-3.5" />
                 )}
 
                 {/* Suggestions Dropdown */}
@@ -774,9 +774,9 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                           setPickupCoords({ lat, lng });
                           setShowPickupDropdown(false);
                         }}
-                        className="w-full text-left px-3.5 py-2.5 text-xs text-slate-700 hover:bg-brand-mint/40 hover:text-brand-primary flex items-start gap-2.5 transition-colors cursor-pointer"
+                        className="w-full text-left px-3.5 py-2.5 font-sans font-medium text-sm text-slate-700 hover:bg-brand-mint/40 hover:text-brand-primary flex items-start gap-2.5 transition-colors cursor-pointer"
                       >
-                        <MapPin className="w-3.5 h-3.5 text-brand-teal shrink-0 mt-0.5" />
+                        <MapPin className="w-3.5 h-3.5 text-brand-teal shrink-0 mt-1" />
                         <span className="line-clamp-2 leading-relaxed">{item.display_name}</span>
                       </button>
                     ))}
@@ -788,14 +788,14 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
               {showPickupMap && (
                 <div className="pt-2 pb-1 space-y-2 animate-in fade-in duration-200">
                   <div className="flex items-center justify-between px-1">
-                    <span className="text-[11px] font-bold text-brand-teal flex items-center gap-1">
+                    <span className="type-caption font-semibold text-brand-teal flex items-center gap-1">
                       <MapPin className="w-3.5 h-3.5 text-brand-teal" />
                       <span>Peta Titik Jemput (Geser pin jika perlu disesuaikan)</span>
                     </span>
                     <button
                       type="button"
                       onClick={() => setShowPickupMap(false)}
-                      className="text-[11px] font-bold text-slate-500 hover:text-slate-800 flex items-center gap-1 cursor-pointer"
+                      className="font-display text-xs font-bold text-slate-500 hover:text-slate-800 flex items-center gap-1 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                       <span>Sembunyikan Peta</span>
@@ -816,8 +816,8 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
             </div>
 
             {/* Keterangan (Opsional) */}
-            <div className="space-y-1">
-              <label className="block text-xs font-bold text-slate-700">
+            <div className="space-y-1.5">
+              <label className="block type-label text-slate-700">
                 Keterangan (Opsional)
               </label>
               <input
@@ -825,7 +825,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="Contoh: Titik jemput di lobi gedung, pagar hitam depan minimarket, atau keperluan dinas..."
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-brand-teal shadow-2xs"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 type-input text-slate-900 focus:outline-none focus:border-brand-teal shadow-2xs"
               />
             </div>
 
@@ -834,7 +834,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
               <button
                 type="button"
                 onClick={() => setStep(2)}
-                className="px-4 py-3 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 font-bold text-xs transition-colors cursor-pointer"
+                className="px-4 py-3 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 type-btn-sm transition-colors cursor-pointer"
               >
                 &larr; Ubah Armada &amp; Paket
               </button>
@@ -842,7 +842,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
               <button
                 type="button"
                 onClick={handleProceedFromStep3}
-                className="flex-1 sm:flex-initial px-6 py-3.5 rounded-xl bg-brand-teal hover:bg-brand-teal-hover text-white font-bold text-sm shadow-xs transition-all cursor-pointer flex items-center justify-center gap-2"
+                className="flex-1 sm:flex-initial px-6 py-3.5 rounded-xl bg-brand-teal hover:bg-brand-teal-hover text-white type-btn shadow-xs transition-all cursor-pointer flex items-center justify-center gap-2"
               >
                 <span>Tinjau Rincian Pemesanan</span>
                 <ChevronRight className="w-4 h-4 text-brand-lime" />
@@ -855,26 +855,26 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
         {/* TAHAP 4: RINCIAN PEMESANAN (SUMMARY) & TABEL INCLUDE/EXCLUDE */}
         {/* ======================================================== */}
         {step === 4 && (
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-              <div className="flex items-center gap-2">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 space-y-5">
+            <div className="flex items-center justify-between pb-3.5 border-b border-slate-200">
+              <div className="flex items-center gap-2.5">
                 <LiveryStripe variant="compact" />
                 <div>
-                  <h1 className="text-base sm:text-lg font-black text-brand-primary tracking-tight">
+                  <h1 className="type-h3 text-brand-primary">
                     Rincian Pemesanan Rental Mobil Listrik
                   </h1>
-                  <p className="text-[11px] text-slate-500">
-                    Periksa kembali rincian pemesanan Anda sebelum lanjut ke pembayaran QRIS resmi
+                  <p className="type-body-sm text-slate-500 mt-0.5">
+                    Periksa kembali rincian pemesanan Anda sebelum melanjutkan ke pembayaran resmi ArtoPay
                   </p>
                 </div>
               </div>
             </div>
 
             {/* Kartu Rincian Ringkas */}
-            <div className="rounded-xl border border-brand-teal/20 bg-brand-mint/20 p-4 space-y-3">
+            <div className="rounded-xl border border-brand-teal/20 bg-brand-mint/20 p-4 space-y-4">
               
               {/* Header Armada Terpilih */}
-              <div className="flex items-center justify-between pb-3 border-b border-slate-200/80">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-200/80">
                 <div className="flex items-center gap-3">
                   <div className="w-16 h-12 rounded-lg overflow-hidden bg-slate-900 shrink-0 border border-brand-teal/30">
                     <img
@@ -884,111 +884,107 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                     />
                   </div>
                   <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-brand-teal block font-mono">
+                    <span className="type-caption uppercase tracking-wider text-brand-teal block">
                       Armada Terpilih ({city})
                     </span>
-                    <h3 className="text-base font-black text-brand-primary">
+                    <h3 className="font-display text-lg font-bold text-brand-primary leading-snug">
                       {vehicleModel} · Paket {durationHours} Jam
                     </h3>
                   </div>
                 </div>
 
-                <div className="text-right">
-                  <span className="text-[10px] text-slate-500 block">Total Tagihan:</span>
-                  <div className="text-lg sm:text-xl font-black text-brand-teal font-mono">
+                <div className="sm:text-right">
+                  <span className="type-caption text-slate-500 block">Total Tagihan</span>
+                  <div className="font-display text-2xl sm:text-[28px] font-extrabold text-brand-teal num-tabular tracking-tight leading-tight">
                     Rp{totalAmount.toLocaleString('id-ID')}
                   </div>
                 </div>
               </div>
 
               {/* Rincian Jadwal & Pemesan */}
-              <div className="p-3.5 rounded-lg bg-white border border-slate-200 space-y-1.5 text-xs">
-                <div className="flex justify-between py-1 border-b border-slate-100">
-                  <span className="text-slate-500">Kota Layanan:</span>
-                  <strong className="text-brand-primary">{city}</strong>
+              <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2 type-body-sm">
+                <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                  <span className="text-slate-500">Kota Layanan</span>
+                  <strong className="font-semibold text-brand-primary">{city}</strong>
                 </div>
-                <div className="flex justify-between py-1 border-b border-slate-100">
-                  <span className="text-slate-500">Jadwal Perjalanan:</span>
-                  <strong className="text-brand-primary">{date} · Pukul {time} WIB</strong>
+                <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                  <span className="text-slate-500">Jadwal Perjalanan</span>
+                  <strong className="font-semibold text-brand-primary num-tabular">{date} · Pukul {time} WIB</strong>
                 </div>
-                <div className="flex justify-between py-1 border-b border-slate-100">
-                  <span className="text-slate-500">Nama Pemesan:</span>
-                  <strong className="text-brand-primary">{customerName} ({customerPhone})</strong>
+                <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                  <span className="text-slate-500">Nama Pemesan</span>
+                  <strong className="font-semibold text-brand-primary num-tabular text-right">{customerName} ({customerPhone})</strong>
                 </div>
-                <div className="py-1 border-b border-slate-100">
-                  <span className="text-slate-500 block">Titik Penjemputan:</span>
-                  <p className="font-semibold text-slate-800 leading-snug mt-0.5">{pickupAddress}</p>
+                <div className="py-1.5 border-b border-slate-100">
+                  <span className="text-slate-500 block">Titik Penjemputan</span>
+                  <p className="font-medium text-slate-800 leading-relaxed mt-0.5">{pickupAddress}</p>
                 </div>
                 {notes && (
-                  <div className="py-1 border-b border-slate-100">
-                    <span className="text-slate-500 block">Keterangan:</span>
-                    <p className="font-medium text-slate-700 mt-0.5">{notes}</p>
+                  <div className="py-1.5 border-b border-slate-100">
+                    <span className="text-slate-500 block">Keterangan</span>
+                    <p className="font-normal text-slate-700 mt-0.5">{notes}</p>
                   </div>
                 )}
-                <div className="flex justify-between py-1 border-b border-slate-100">
-                  <span className="text-slate-500">Tarif Sewa Pokok ({durationHours} Jam):</span>
-                  <span className="font-bold text-slate-900 font-mono">Rp{basePrice.toLocaleString('id-ID')}</span>
+                <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                  <span className="text-slate-500">Tarif Sewa Resmi ({durationHours} Jam)</span>
+                  <span className="font-display font-bold text-slate-900 num-tabular">Rp{basePrice.toLocaleString('id-ID')}</span>
                 </div>
-                <div className="flex justify-between py-1 border-b border-slate-100 text-brand-teal font-bold">
-                  <span>Kode Unik Verifikasi Transaksi:</span>
-                  <span className="font-mono">+Rp{uniqueCode}</span>
-                </div>
-                <div className="flex justify-between pt-1 text-sm font-extrabold text-brand-primary">
-                  <span>Total yang Harus Ditransfer:</span>
-                  <span className="text-base font-black text-brand-teal font-mono">
+                <div className="flex justify-between items-baseline pt-2 font-display text-[15px] font-bold text-brand-primary">
+                  <span>Total Pembayaran</span>
+                  <span className="font-display text-lg sm:text-xl font-extrabold text-brand-teal num-tabular">
                     Rp{totalAmount.toLocaleString('id-ID')}
                   </span>
                 </div>
               </div>
 
               {/* TABEL INKLUSI LAYANAN: INCLUDE & EXCLUDE (MERAH UNTUK TOL & PARKIR) */}
-              <div className="rounded-xl border border-slate-200 overflow-hidden text-xs bg-white shadow-2xs">
+              <div className="rounded-xl border border-slate-200 overflow-hidden bg-white shadow-2xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
                   
                   {/* Kolom 1: INCLUDE (TERMASUK) */}
-                  <div className="p-3.5 space-y-2 bg-emerald-50/50">
+                  <div className="p-4 space-y-2.5 bg-emerald-50/50">
                     <div className="flex items-center gap-1.5 pb-2 border-b border-emerald-200">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                      <span className="font-black text-emerald-800 uppercase tracking-wide">
-                        Termasuk dalam Paket (Include):
+                      <span className="font-display text-xs font-bold text-emerald-800 uppercase tracking-wide">
+                        Termasuk dalam Paket (Include)
                       </span>
                     </div>
-                    <ul className="space-y-1.5 text-slate-700 text-[11px]">
+                    <ul className="space-y-2 text-slate-700 type-body-sm">
                       <li className="flex items-start gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-1.5 shrink-0" />
-                        <span><strong>Unit Mobil Listrik {vehicleModel}</strong> (Baterai 100%, bersih, sejuk ber-AC)</span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-2 shrink-0" />
+                        <span><strong className="font-semibold text-slate-900">Unit Mobil Listrik {vehicleModel}</strong> (Baterai 100%, bersih, sejuk ber-AC)</span>
                       </li>
                       <li className="flex items-start gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-1.5 shrink-0" />
-                        <span><strong>Jasa Driver Profesional</strong> resmi Surabaya EV Rent</span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-2 shrink-0" />
+                        <span><strong className="font-semibold text-slate-900">Jasa Driver Profesional</strong> resmi Surabaya EV Rent</span>
                       </li>
                       <li className="flex items-start gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-1.5 shrink-0" />
-                        <span><strong>Konsumsi &amp; Pengisian Daya Listrik</strong> selama pemakaian sewa</span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-2 shrink-0" />
+                        <span><strong className="font-semibold text-slate-900">Konsumsi &amp; Pengisian Daya Listrik</strong> selama pemakaian sewa</span>
                       </li>
                     </ul>
                   </div>
 
                   {/* Kolom 2: EXCLUDE (TIDAK TERMASUK - MERAH) */}
-                  <div className="p-3.5 space-y-2 bg-rose-50/50">
+                  <div className="p-4 space-y-2.5 bg-rose-50/50">
                     <div className="flex items-center gap-1.5 pb-2 border-b border-rose-200">
                       <AlertCircle className="w-4 h-4 text-rose-600" />
-                      <span className="font-black text-rose-700 uppercase tracking-wide">
-                        Tidak Termasuk (Exclude):
+                      <span className="font-display text-xs font-bold text-rose-700 uppercase tracking-wide">
+                        Tidak Termasuk (Exclude)
                       </span>
                     </div>
-                    <ul className="space-y-1.5 text-rose-900 text-[11px]">
+                    <ul className="space-y-2 text-rose-900 type-body-sm">
                       <li className="flex items-start gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 mt-1.5 shrink-0" />
-                        <span><strong>Biaya Tarif Jalan Tol</strong> (dibayar mandiri oleh penyewa jika rute lewat tol)</span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 mt-2 shrink-0" />
+                        <span><strong className="font-semibold">Biaya Tarif Jalan Tol</strong> (dibayar mandiri oleh penyewa jika rute lewat tol)</span>
                       </li>
                       <li className="flex items-start gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 mt-1.5 shrink-0" />
-                        <span><strong>Biaya Retribusi Parkir</strong> di gedung / bandara / tempat singgah</span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 mt-2 shrink-0" />
+                        <span><strong className="font-semibold">Biaya Retribusi Parkir</strong> di gedung / bandara / tempat singgah</span>
                       </li>
                       <li className="flex items-start gap-2">
-                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 mt-1.5 shrink-0" />
-                        <span><strong>Tiket Masuk Destinasi</strong> wisata atau keperluan pribadi lainnya</span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 mt-2 shrink-0" />
+                        <span><strong className="font-semibold">Tiket Masuk Destinasi</strong> wisata atau keperluan pribadi lainnya</span>
                       </li>
                     </ul>
                   </div>
@@ -998,13 +994,13 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
 
             </div>
 
-            {/* Tombol Lanjut ke QRIS */}
+            {/* Tombol Lanjut ke Pembayaran ArtoPay */}
             <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={() => setStep(3)}
                 disabled={isSubmitting}
-                className="w-full sm:w-auto px-4 py-3 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 font-bold text-xs transition-colors cursor-pointer"
+                className="w-full sm:w-auto px-4 py-3 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 type-btn-sm transition-colors cursor-pointer"
               >
                 &larr; Ubah Data Pemesan
               </button>
@@ -1013,17 +1009,17 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
                 type="button"
                 onClick={handleConfirmAndPay}
                 disabled={isSubmitting}
-                className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-brand-teal hover:bg-brand-teal-hover text-white font-black text-sm shadow-xs transition-all cursor-pointer flex items-center justify-center gap-2"
+                className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-brand-teal hover:bg-brand-teal-hover text-white type-btn num-tabular shadow-xs transition-all cursor-pointer flex items-center justify-center gap-2"
               >
                 {isSubmitting ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin text-brand-lime" />
-                    <span>Mempersiapkan QRIS...</span>
+                    <span>Membuat Pesanan...</span>
                   </>
                 ) : (
                   <>
                     <Zap className="w-4 h-4 text-brand-lime fill-brand-lime" />
-                    <span>Lanjut ke Pembayaran QRIS (Rp{totalAmount.toLocaleString('id-ID')})</span>
+                    <span>Lanjut ke Pembayaran (Rp{totalAmount.toLocaleString('id-ID')})</span>
                   </>
                 )}
               </button>

@@ -118,48 +118,48 @@ export const VehicleFleet: React.FC<VehicleFleetProps> = ({ onSelectVehicle }) =
         <div className="text-center max-w-3xl mx-auto mb-8 sm:mb-10">
           <div className="inline-flex items-center justify-center gap-2.5 mb-2.5">
             <LiveryStripe variant="slanted" />
-            <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border-2 border-brand-teal/40 text-[11px] sm:text-xs font-black tracking-wider text-brand-teal uppercase shadow-xs">
+            <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-brand-teal/35 text-xs font-semibold tracking-[0.04em] text-brand-teal uppercase shadow-2xs">
               <Zap className="w-3.5 h-3.5 text-brand-lime fill-brand-lime" />
               <span>Armada Modern 100% Listrik</span>
             </span>
             <LiveryStripe variant="slanted" className="rotate-180" />
           </div>
           
-          <h2 className="mt-2 text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-brand-primary">
-            PILIHAN KENDARAAN LISTRIK RESMI
+          <h2 className="mt-2 type-h2 text-brand-primary">
+            Pilihan Kendaraan Listrik Resmi
           </h2>
 
           <div className="flex justify-center my-3">
             <LiveryStripe variant="horizontal" />
           </div>
 
-          <p className="mt-1 text-slate-600 text-xs sm:text-sm lg:text-base leading-relaxed max-w-2xl mx-auto font-medium">
+          <p className="mt-1 type-body text-slate-600 max-w-2xl mx-auto">
             Seluruh armada terawat berkala oleh teknisi bersertifikasi, selalu dalam kondisi prima dan dijamin bersih sejuk sebelum penjemputan Anda.
           </p>
         </div>
 
         {/* CONTROLS BAR: Model Selector Buttons + Navigation Arrows */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 mb-6 bg-white/90 backdrop-blur-xs p-2.5 sm:p-3 rounded-2xl border-2 border-brand-teal/20 shadow-xs max-w-4xl mx-auto">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 mb-6 bg-white/90 backdrop-blur-xs p-2.5 sm:p-3 rounded-2xl border border-brand-teal/20 shadow-xs max-w-4xl mx-auto">
           
-          {/* Quick Model Selector Pills */}
+          {/* Quick Model Selector */}
           <div className="flex items-center gap-2 w-full sm:w-auto">
             {vehicles.map((v, idx) => (
               <button
                 key={idx}
                 type="button"
                 onClick={() => scrollToIndex(idx)}
-                className={`flex-1 sm:flex-initial px-3.5 sm:px-5 py-2.5 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-2 border-2 ${
+                className={`flex-1 sm:flex-initial px-4 sm:px-5 py-2.5 rounded-xl type-btn-sm transition-all cursor-pointer flex items-center justify-center gap-2 border ${
                   currentIndex === idx
                     ? 'bg-brand-teal text-white border-brand-teal shadow-xs'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-brand-teal/40 hover:bg-white'
                 }`}
               >
-                <span className={`w-2 h-2 rounded-full ${currentIndex === idx ? 'bg-brand-lime animate-pulse' : 'bg-slate-300'}`} />
+                <span className={`w-2 h-2 rounded-full ${currentIndex === idx ? 'bg-brand-lime' : 'bg-slate-300'}`} />
                 <span>{v.model}</span>
-                <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded font-bold ${
+                <span className={`font-sans text-xs px-2 py-0.5 rounded font-medium num-tabular ${
                   currentIndex === idx ? 'bg-brand-primary/40 text-brand-lime' : 'bg-slate-200 text-slate-600'
                 }`}>
-                  Mulai 290rb
+                  Mulai Rp290rb
                 </span>
               </button>
             ))}
@@ -167,8 +167,8 @@ export const VehicleFleet: React.FC<VehicleFleetProps> = ({ onSelectVehicle }) =
 
           {/* Swipe Hint & Navigation Arrow Buttons */}
           <div className="flex items-center justify-between sm:justify-end gap-3 w-full sm:w-auto">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-brand-teal bg-brand-mint/60 px-3 py-1.5 rounded-lg border border-brand-teal/20">
-              <MoveHorizontal className="w-3.5 h-3.5 animate-pulse text-brand-teal" />
+            <div className="flex items-center gap-1.5 type-caption text-brand-teal bg-brand-mint/60 px-3 py-1.5 rounded-lg border border-brand-teal/20">
+              <MoveHorizontal className="w-3.5 h-3.5 text-brand-teal" />
               <span>Geser untuk melihat</span>
             </div>
 
@@ -178,7 +178,7 @@ export const VehicleFleet: React.FC<VehicleFleetProps> = ({ onSelectVehicle }) =
                 onClick={handlePrev}
                 disabled={currentIndex === 0}
                 aria-label="Mobil Sebelumnya"
-                className="w-10 h-10 rounded-xl bg-white border-2 border-brand-teal/30 hover:border-brand-teal hover:bg-brand-mint/40 text-brand-primary flex items-center justify-center transition-all cursor-pointer shadow-2xs disabled:opacity-35 disabled:cursor-not-allowed"
+                className="w-10 h-10 rounded-xl bg-white border border-brand-teal/30 hover:border-brand-teal hover:bg-brand-mint/40 text-brand-primary flex items-center justify-center transition-all cursor-pointer shadow-2xs disabled:opacity-35 disabled:cursor-not-allowed"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
@@ -188,7 +188,7 @@ export const VehicleFleet: React.FC<VehicleFleetProps> = ({ onSelectVehicle }) =
                 onClick={handleNext}
                 disabled={currentIndex === vehicles.length - 1}
                 aria-label="Mobil Berikutnya"
-                className="w-10 h-10 rounded-xl bg-white border-2 border-brand-teal/30 hover:border-brand-teal hover:bg-brand-mint/40 text-brand-primary flex items-center justify-center transition-all cursor-pointer shadow-2xs disabled:opacity-35 disabled:cursor-not-allowed"
+                className="w-10 h-10 rounded-xl bg-white border border-brand-teal/30 hover:border-brand-teal hover:bg-brand-mint/40 text-brand-primary flex items-center justify-center transition-all cursor-pointer shadow-2xs disabled:opacity-35 disabled:cursor-not-allowed"
               >
                 <ChevronRight className="w-5 h-5" />
               </button>
@@ -230,16 +230,16 @@ export const VehicleFleet: React.FC<VehicleFleetProps> = ({ onSelectVehicle }) =
             {vehicles.map((v, idx) => (
               <div
                 key={idx}
-                className="vehicle-card shrink-0 w-[88vw] sm:w-[540px] lg:w-[600px] snap-center relative bg-white rounded-2xl sm:rounded-3xl border-2 border-slate-300/90 shadow-md overflow-hidden flex flex-col justify-between hover:border-brand-teal hover:shadow-xl transition-all duration-300"
+                className="vehicle-card shrink-0 w-[88vw] sm:w-[540px] lg:w-[620px] snap-center relative bg-white rounded-2xl sm:rounded-3xl border border-slate-200 shadow-md overflow-hidden flex flex-col justify-between hover:border-brand-teal hover:shadow-xl transition-all duration-300"
               >
-                {/* Corner Livery Strap Decal Tebal */}
+                {/* Corner Livery Strap Decal */}
                 <div className="absolute top-0 right-0 z-20">
-                  <CornerStrapDecal label={`EV LIVERY // 0${idx + 1}`} />
+                  <CornerStrapDecal label={`EV LIVERY · 0${idx + 1}`} />
                 </div>
 
                 <div>
-                  {/* Visual Foto Kendaraan dengan Stiker Decal Livery */}
-                  <div className="relative aspect-16/10 bg-brand-dark overflow-hidden border-b-2 border-slate-800">
+                  {/* Visual Foto Kendaraan */}
+                  <div className="relative aspect-16/10 bg-brand-dark overflow-hidden border-b border-slate-800">
                     <img
                       src={v.image}
                       alt={v.model}
@@ -255,46 +255,57 @@ export const VehicleFleet: React.FC<VehicleFleetProps> = ({ onSelectVehicle }) =
                         sub="TOURING COMFORT LIVERY"
                       />
                     </div>
-
-                    <div className="absolute bottom-3.5 right-3.5 bg-white/95 backdrop-blur-xs text-brand-primary text-xs sm:text-sm font-black px-3.5 py-1.5 rounded-xl shadow-md border-2 border-brand-teal/30 z-10 font-mono">
-                      {v.pricingHint}
-                    </div>
                   </div>
 
-                  {/* Konten & Spesifikasi */}
-                  <div className="p-5 sm:p-7 space-y-4">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="w-2 h-4 bg-brand-lime -skew-x-14 rounded-xs shadow-xs" />
-                        <span className="text-xs font-black text-brand-teal tracking-wide uppercase font-mono">
-                          {v.tagline}
-                        </span>
+                  {/* Konten, Harga & Spesifikasi — Mengikuti Standar Kartu Kendaraan & Spesifikasi */}
+                  <div className="p-5 sm:p-7 space-y-5">
+                    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b border-slate-100">
+                      <div>
+                        {/* Kategori kendaraan: Inter 500, 12-13px */}
+                        <div className="flex items-center gap-2">
+                          <span className="w-1.5 h-3.5 bg-brand-lime -skew-x-14 rounded-xs" />
+                          <span className="type-caption text-brand-teal uppercase tracking-[0.04em]">
+                            {v.tagline}
+                          </span>
+                        </div>
+                        {/* Nama mobil: Manrope 700, 22-24px */}
+                        <h3 className="font-display font-bold text-[22px] sm:text-2xl text-brand-primary mt-1 leading-tight tracking-[-0.025em]">
+                          {v.model}
+                        </h3>
                       </div>
-                      <h3 className="text-2xl sm:text-3xl font-black text-brand-primary mt-1">
-                        {v.model}
-                      </h3>
-                      <p className="mt-2 text-xs sm:text-sm text-slate-600 leading-relaxed font-normal">
-                        {v.description}
-                      </p>
+
+                      {/* Harga rental: Manrope 800, 28-32px + Satuan harga: Inter 400, 13px */}
+                      <div className="sm:text-right">
+                        <span className="type-caption text-slate-500 block">Mulai dari</span>
+                        <div className="flex sm:justify-end items-baseline gap-1.5">
+                          <span className="type-price text-brand-teal">Rp290.000</span>
+                          <span className="type-price-unit text-slate-500">/ 3 jam</span>
+                        </div>
+                      </div>
                     </div>
 
-                    {/* Spesifikasi Badges Tebal */}
+                    {/* Deskripsi kendaraan: Inter 400, 15px, lh 1.65 */}
+                    <p className="type-body text-slate-600">
+                      {v.description}
+                    </p>
+
+                    {/* Spesifikasi kendaraan: Label Inter 400 13px, Nilai Manrope 700 15-16px tabular */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
                       {v.specs.map((s, sIdx) => {
                         const Icon = s.icon;
                         return (
                           <div
                             key={sIdx}
-                            className="p-3 rounded-xl bg-brand-mint/60 border-2 border-brand-teal/20 flex flex-col items-start gap-1.5 hover:border-brand-teal transition-colors shadow-2xs"
+                            className="p-3 rounded-xl bg-brand-mint/60 border border-brand-teal/20 flex flex-col items-start gap-2 hover:border-brand-teal transition-colors"
                           >
-                            <div className="w-7 h-7 rounded-lg bg-white shadow-xs border border-brand-teal/20 flex items-center justify-center shrink-0">
+                            <div className="w-7 h-7 rounded-lg bg-white shadow-2xs border border-brand-teal/20 flex items-center justify-center shrink-0">
                               <Icon className="w-4 h-4 text-brand-teal stroke-[2.2]" />
                             </div>
-                            <div className="leading-tight min-w-0 w-full">
-                              <span className="text-[10px] text-slate-500 font-bold block truncate">
+                            <div className="min-w-0 w-full">
+                              <span className="type-spec-label text-slate-500 block truncate">
                                 {s.label}
                               </span>
-                              <span className="text-xs font-black text-brand-primary block truncate mt-0.5">
+                              <span className="type-spec-value text-brand-primary block truncate mt-0.5">
                                 {s.value}
                               </span>
                             </div>
@@ -305,20 +316,20 @@ export const VehicleFleet: React.FC<VehicleFleetProps> = ({ onSelectVehicle }) =
                   </div>
                 </div>
 
-                {/* Action Button */}
+                {/* Tombol booking: Manrope 700, 14-15px */}
                 <div className="px-5 sm:px-7 pb-6 pt-1">
                   <button
                     onClick={() => onSelectVehicle(v.model)}
-                    className="w-full py-3.5 px-5 text-center font-black text-xs sm:text-sm text-white bg-brand-teal hover:bg-brand-teal-hover border-2 border-brand-teal rounded-xl shadow-md hover:shadow-lg transition-all cursor-pointer min-h-[50px] flex items-center justify-center gap-2"
+                    className="w-full py-3.5 px-5 text-center type-btn text-white bg-brand-teal hover:bg-brand-teal-hover border border-brand-teal rounded-xl shadow-md hover:shadow-lg transition-all cursor-pointer min-h-[50px] flex items-center justify-center gap-2"
                   >
-                    <Zap className="w-4 h-4 text-brand-lime fill-brand-lime" />
+                    <Zap className="w-4 h-4 text-brand-lime fill-brand-lime shrink-0" />
                     <span>Pilih {v.model} &amp; Cek Ketersediaan</span>
-                    <ArrowRight className="w-4 h-4 text-brand-lime" />
+                    <ArrowRight className="w-4 h-4 text-brand-lime shrink-0" />
                   </button>
                 </div>
 
-                {/* Ornamen Garis Stiker Bawah Kartu Mobil Tebal 8px */}
-                <div className="h-2 sm:h-2.5 w-full flex shadow-xs">
+                {/* Ornamen Garis Stiker Bawah Kartu Mobil */}
+                <div className="h-2 sm:h-2.5 w-full flex">
                   <div className="w-1/4 bg-brand-lime" />
                   <div className="w-1/2 bg-brand-teal" />
                   <div className="w-1/4 bg-brand-primary" />
@@ -345,14 +356,14 @@ export const VehicleFleet: React.FC<VehicleFleetProps> = ({ onSelectVehicle }) =
           </div>
         </div>
 
-        {/* Catatan Ketentuan Resmi dengan Garis Livery Tebal */}
-        <div className="mt-8 sm:mt-10 p-5 sm:p-6 rounded-2xl bg-white border-2 border-brand-teal/30 shadow-md text-xs text-brand-primary leading-relaxed relative overflow-hidden">
-          <div className="absolute top-0 inset-x-0 h-2 bg-gradient-to-r from-brand-lime via-brand-teal to-brand-primary" />
-          <p className="font-black text-brand-teal text-xs sm:text-sm mb-1.5 flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-brand-lime shadow-xs" />
-            <span>Catatan Ketentuan Operasional Rental:</span>
+        {/* Catatan Ketentuan Resmi */}
+        <div className="mt-8 sm:mt-10 p-5 sm:p-6 rounded-2xl bg-white border border-brand-teal/25 shadow-xs relative overflow-hidden">
+          <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-brand-lime via-brand-teal to-brand-primary" />
+          <p className="font-display font-bold text-brand-teal text-sm sm:text-base mb-1.5 flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-brand-lime" />
+            <span>Catatan Ketentuan Operasional Rental</span>
           </p>
-          <p className="text-slate-600 font-medium leading-relaxed">
+          <p className="type-body-sm text-slate-600 max-w-4xl">
             Seluruh paket rental sudah mencakup driver dan konsumsi listrik kendaraan. Biaya tol dan parkir selama perjalanan ditanggung oleh penyewa sesuai rute yang dilalui. Kapasitas maksimum adalah 3 penumpang demi menjaga kenyamanan ruang kabin.
           </p>
         </div>

@@ -18,15 +18,15 @@ export const MainServices: React.FC<MainServicesProps> = ({ onOpenRental }) => {
         <div className="text-center max-w-2xl mx-auto mb-8 sm:mb-12">
           <div className="inline-flex items-center justify-center gap-2 mb-2">
             <LiveryStripe variant="compact" />
-            <span className="text-[11px] sm:text-xs font-black tracking-wider text-brand-teal uppercase font-mono">
+            <span className="type-caption tracking-wider text-brand-teal uppercase font-semibold">
               Solusi Mobilitas Lengkap
             </span>
             <LiveryStripe variant="compact" className="rotate-180" />
           </div>
-          <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-brand-primary">
-            LAYANAN UTAMA KAMI
+          <h2 className="type-h2 text-brand-primary">
+            Layanan Utama Kami
           </h2>
-          <p className="text-xs sm:text-sm text-slate-600 mt-2 font-medium">
+          <p className="type-body text-slate-600 mt-2">
             Layanan sewa mobil listrik profesional untuk mobilitas harian maupun agenda penting Anda.
           </p>
         </div>
@@ -45,21 +45,21 @@ export const MainServices: React.FC<MainServicesProps> = ({ onOpenRental }) => {
                 <div className="w-12 h-12 rounded-2xl bg-brand-mint text-brand-teal flex items-center justify-center border-2 border-brand-teal/20 group-hover:scale-105 transition-transform">
                   <Calendar className="w-6 h-6 text-brand-teal" />
                 </div>
-                <span className="text-[11px] font-black text-brand-teal bg-brand-mint px-3 py-1 rounded-full border border-brand-teal/25 font-mono">
+                <span className="type-caption font-semibold text-brand-teal bg-brand-mint px-3 py-1 rounded-full border border-brand-teal/25 num-tabular">
                   Sewa Harian · Reservasi H-1
                 </span>
               </div>
 
-              <h3 className="text-xl sm:text-2xl font-black text-brand-primary tracking-tight">
+              <h3 className="type-h3 text-brand-primary">
                 Rental Mobil Listrik dengan Driver
               </h3>
 
               {/* Manfaat Layanan */}
               <div className="mt-4 space-y-2.5">
-                <h4 className="text-xs font-black uppercase text-slate-400 tracking-wider">
-                  Manfaat Layanan:
+                <h4 className="type-caption uppercase text-slate-500 tracking-wider font-semibold">
+                  Manfaat Layanan
                 </h4>
-                <ul className="space-y-2 text-xs sm:text-sm text-slate-600">
+                <ul className="space-y-2 type-body-sm text-slate-600">
                   <li className="flex items-start gap-2.5">
                     <CheckCircle2 className="w-4 h-4 text-brand-teal shrink-0 mt-0.5" />
                     <span>Perjalanan leluasa untuk agenda bisnis, kunjungan kerja, dan perjalanan keluarga.</span>
@@ -77,11 +77,11 @@ export const MainServices: React.FC<MainServicesProps> = ({ onOpenRental }) => {
 
               {/* Cara Pemesanan */}
               <div className="mt-5 pt-4 border-t border-slate-100 bg-slate-50/70 -mx-6 sm:-mx-7 px-6 sm:px-7 py-3.5">
-                <h4 className="text-[11px] font-black uppercase text-brand-primary tracking-wider mb-1.5 flex items-center gap-1.5">
+                <h4 className="type-caption uppercase text-brand-primary tracking-wider font-semibold mb-1.5 flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-brand-teal" />
-                  <span>Cara Pemesanan:</span>
+                  <span>Cara Pemesanan</span>
                 </h4>
-                <p className="text-xs text-slate-600 leading-relaxed font-medium">
+                <p className="type-body-sm text-slate-600">
                   Reservasi minimal H-1 secara online. Tentukan armada VinFast VF e34, durasi sewa, tanggal penjemputan, serta alamat penjemputan Anda.
                 </p>
               </div>
@@ -91,7 +91,7 @@ export const MainServices: React.FC<MainServicesProps> = ({ onOpenRental }) => {
             <div className="pt-6 mt-2">
               <button
                 onClick={onOpenRental}
-                className="w-full py-3.5 px-5 text-center text-xs sm:text-sm font-black text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-md transition-all cursor-pointer min-h-[48px] flex items-center justify-center gap-2"
+                className="w-full py-3.5 px-5 text-center type-btn text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-md transition-all cursor-pointer min-h-[48px] flex items-center justify-center gap-2"
               >
                 <Calendar className="w-4 h-4 text-brand-lime" />
                 <span>Pesan Rental Mobil (H-1)</span>

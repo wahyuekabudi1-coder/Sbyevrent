@@ -57,9 +57,9 @@ export const CornerStrapDecal: React.FC<{ label?: string; className?: string }> 
 }) => {
   return (
     <div className={`relative overflow-hidden ${className}`}>
-      <div className="flex items-center gap-2 px-3.5 py-1.5 bg-gradient-to-r from-brand-dark via-brand-primary to-brand-teal text-white text-[10px] sm:text-xs font-black tracking-widest uppercase border-l-4 border-brand-lime shadow-md">
-        <span className="w-2 h-2 rounded-full bg-brand-lime animate-pulse shadow-xs" />
-        <span className="tracking-widest font-mono text-brand-lime">{label}</span>
+      <div className="flex items-center gap-2 px-3.5 py-1.5 bg-gradient-to-r from-brand-dark via-brand-primary to-brand-teal text-white font-display text-[11px] sm:text-xs font-bold tracking-[0.08em] uppercase border-l-4 border-brand-lime shadow-md">
+        <span className="w-1.5 h-1.5 rounded-full bg-brand-lime shadow-xs" />
+        <span className="tracking-[0.08em] font-display text-brand-lime num-tabular">{label}</span>
         <div className="flex items-center gap-1 ml-1.5">
           <span className="w-1 h-3.5 bg-brand-lime -skew-x-14 rounded-xs" />
           <span className="w-1 h-3.5 bg-white -skew-x-14 rounded-xs" />
@@ -140,10 +140,10 @@ export const CarLiveryDecalTag: React.FC<{
       </div>
 
       <div className="flex flex-col leading-none">
-        <span className="text-[11px] font-black tracking-widest text-white uppercase font-mono">
+        <span className="font-display text-xs font-bold tracking-[0.06em] text-white uppercase">
           {text}
         </span>
-        <span className="text-[9px] font-extrabold text-brand-lime uppercase tracking-wider mt-0.5">
+        <span className="font-sans text-[10px] font-semibold text-brand-lime uppercase tracking-[0.06em] mt-1">
           {sub}
         </span>
       </div>

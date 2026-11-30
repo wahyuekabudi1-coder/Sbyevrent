@@ -89,7 +89,7 @@ export const Logo: React.FC<LogoProps> = ({
               fill="url(#boltGrad)"
             />
             {/* Teks Identitas Logo */}
-            <text x="224" y="305" textAnchor="middle" fontFamily="sans-serif" fontWeight="900" fontStyle="italic" fontSize="32">
+            <text x="224" y="305" textAnchor="middle" fontFamily="Manrope, sans-serif" fontWeight="700" fontSize="32">
               <tspan fill="#017A83">Surabaya </tspan>
               <tspan fill="#94C806">EV </tspan>
               <tspan fill="#017A83">Rent</tspan>
@@ -104,15 +104,15 @@ export const Logo: React.FC<LogoProps> = ({
             lightMode ? 'border-brand-teal/40' : 'border-slate-200'
           }`}
         >
-          {/* Judul Website persis seperti di Logo: Surabaya EV Rent */}
-          <div className="flex items-center gap-1 font-black text-sm sm:text-base lg:text-lg tracking-tight leading-none mb-0.5 whitespace-nowrap">
+          {/* Judul Website persis seperti di Logo: Surabaya EV Rent — Manrope 700 */}
+          <div className="flex items-center gap-1 font-display font-bold text-[15px] sm:text-base lg:text-lg tracking-[-0.02em] leading-none mb-1 whitespace-nowrap">
             <span className={lightMode ? 'text-white' : 'text-brand-primary'}>Surabaya</span>
-            <span className="text-brand-lime font-black">EV</span>
+            <span className="text-brand-lime font-bold">EV</span>
             <span className={lightMode ? 'text-brand-mint' : 'text-brand-teal'}>Rent</span>
           </div>
 
           <span
-            className={`text-[9px] sm:text-[10px] lg:text-[11px] font-bold tracking-tight whitespace-nowrap ${
+            className={`font-sans text-[11px] sm:text-xs font-medium tracking-[-0.005em] whitespace-nowrap ${
               lightMode ? 'text-brand-lime' : 'text-brand-teal'
             }`}
           >

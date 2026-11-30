@@ -70,7 +70,7 @@ export const CitySeoPage: React.FC<CitySeoPageProps> = ({
         {/* Tombol Kembali (min 44px touch target) */}
         <button
           onClick={onBackHome}
-          className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-600 hover:text-brand-teal transition-colors cursor-pointer py-2 min-h-[44px]"
+          className="inline-flex items-center gap-2 type-btn-sm text-slate-600 hover:text-brand-teal transition-colors cursor-pointer py-2 min-h-[44px]"
         >
           <ArrowLeft className="w-4 h-4 text-brand-teal" />
           <span>Kembali ke Beranda Utama</span>
@@ -78,42 +78,42 @@ export const CitySeoPage: React.FC<CitySeoPageProps> = ({
 
         {/* Hero Section Halaman SEO */}
         <div className="space-y-3 sm:space-y-4">
-          <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-brand-teal bg-brand-mint border border-brand-teal/20 px-2.5 sm:px-3 py-1 rounded-md inline-block">
+          <span className="type-caption font-semibold uppercase tracking-[0.04em] text-brand-teal bg-brand-mint border border-brand-teal/20 px-3 py-1 rounded-md inline-block">
             {content.badge}
           </span>
-          <h1 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-brand-primary tracking-tight leading-tight">
+          <h1 className="type-h1 text-brand-primary">
             {content.title}
           </h1>
-          <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-3xl">
+          <p className="type-body-lg text-slate-600 max-w-3xl">
             {content.description}
           </p>
 
           <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 pt-2">
             <button
               onClick={() => onOpenRental(cityKey.charAt(0).toUpperCase() + cityKey.slice(1))}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3.5 text-xs sm:text-sm font-bold text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs transition-colors cursor-pointer min-h-[48px]"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 type-btn text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs transition-colors cursor-pointer min-h-[48px]"
             >
               <Calendar className="w-4 h-4 text-brand-lime shrink-0" />
-              <span>Pesan Rental Mobil ({cityKey.toUpperCase()})</span>
+              <span>Pesan Rental Mobil ({cityKey.charAt(0).toUpperCase() + cityKey.slice(1)})</span>
             </button>
           </div>
         </div>
 
         {/* 3 Keunggulan Khusus Kota Ini */}
         <div className="border-t border-slate-200 pt-8 sm:pt-10">
-          <h2 className="text-lg sm:text-xl font-extrabold text-brand-primary mb-4 sm:mb-6">
+          <h2 className="type-h3 text-brand-primary mb-5 sm:mb-6">
             Keunggulan Layanan di Wilayah Ini
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-6">
             {content.highlights.map((h, i) => (
-              <div key={i} className="p-5 sm:p-6 rounded-2xl border border-slate-200 bg-brand-mint/20 space-y-2 hover:border-brand-teal transition-colors">
-                <div className="w-8 h-8 rounded-lg bg-brand-mint text-brand-teal border border-brand-teal/20 flex items-center justify-center font-extrabold text-xs">
+              <div key={i} className="p-5 sm:p-6 rounded-2xl border border-slate-200 bg-brand-mint/20 space-y-2.5 hover:border-brand-teal transition-colors">
+                <div className="w-8 h-8 rounded-lg bg-brand-mint text-brand-teal border border-brand-teal/20 flex items-center justify-center font-display font-bold text-xs num-tabular">
                   0{i + 1}
                 </div>
-                <h3 className="text-sm sm:text-base font-bold text-brand-primary pt-1">
+                <h3 className="type-h4 text-brand-primary pt-1">
                   {h.title}
                 </h3>
-                <p className="text-xs text-slate-600 leading-relaxed">
+                <p className="type-body-sm text-slate-600">
                   {h.desc}
                 </p>
               </div>
@@ -123,15 +123,15 @@ export const CitySeoPage: React.FC<CitySeoPageProps> = ({
 
         {/* Info Armada & Tarif */}
         <div className="p-5 sm:p-6 rounded-2xl bg-brand-mint/80 border border-brand-teal/20 space-y-3">
-          <div className="flex items-center gap-2 text-brand-primary font-bold text-sm sm:text-base">
+          <div className="flex items-center gap-2 text-brand-primary font-display font-bold text-base sm:text-lg">
             <Zap className="w-5 h-5 text-brand-lime fill-brand-lime shrink-0" />
             <span>Informasi Operasional &amp; Tarif Resmi</span>
           </div>
-          <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+          <p className="type-body text-slate-700 num-tabular">
             {content.pricingSummary}
           </p>
-          <div className="text-xs text-slate-600 pt-1 border-t border-brand-teal/15">
-            <strong className="text-brand-primary">Model Kendaraan Beroperasi:</strong>{' '}
+          <div className="type-body-sm text-slate-600 pt-2 border-t border-brand-teal/15">
+            <strong className="font-semibold text-brand-primary">Model Kendaraan Beroperasi:</strong>{' '}
             {content.vehicleList.join(' · ')}
           </div>
         </div>

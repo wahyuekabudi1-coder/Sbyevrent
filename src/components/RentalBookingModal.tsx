@@ -519,8 +519,8 @@ export const RentalBookingModal: React.FC<RentalBookingModalProps> = ({
                 </div>
                 
                 <div className="pt-2 flex justify-between items-center text-sm sm:text-base">
-                  <span className="font-bold text-slate-900">Total Tarif Rental:</span>
-                  <span className="font-black text-brand-teal text-lg sm:text-xl">
+                  <span className="font-display font-bold text-slate-900">Total Tarif Rental:</span>
+                  <span className="font-display font-extrabold text-brand-teal text-lg sm:text-xl num-tabular">
                     Rp{currentPricing.price.toLocaleString('id-ID')}
                   </span>
                 </div>
@@ -536,7 +536,7 @@ export const RentalBookingModal: React.FC<RentalBookingModalProps> = ({
                   Unit kendaraan akan dikunci selama <strong>15 menit</strong> di database untuk menyelesaikan pembayaran.
                 </p>
                 <p className="text-slate-600 text-[11px]">
-                  Plat nomor &amp; kontak driver dapat dipantau langsung di menu Cek Booking setelah pesanan terdaftar.
+                  Plat nomor &amp; kontak driver dapat dipantau langsung di menu Cek Booking setelah pembayaran terverifikasi.
                 </p>
               </div>
 

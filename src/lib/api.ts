@@ -1,4 +1,30 @@
-import { AvailabilitySummary, RentalPricingItem, SystemSettings } from '../types';
+import {
+  ArtoPayLinkResponse,
+  AvailabilitySummary,
+  PaymentDetails,
+  RentalPricingItem,
+  SystemSettings,
+} from '../types';
+
+const BOOKING_TOKEN_PREFIX = 'sjt_booking_token_';
+
+export function saveBookingAccessToken(bookingNumber: string, token?: string) {
+  if (!bookingNumber || !token) return;
+  try {
+    sessionStorage.setItem(`${BOOKING_TOKEN_PREFIX}${bookingNumber}`, token);
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
+
+export function getBookingAccessToken(bookingNumber: string): string {
+  if (!bookingNumber) return '';
+  try {
+    return sessionStorage.getItem(`${BOOKING_TOKEN_PREFIX}${bookingNumber}`) || '';
+  } catch {
+    return '';
+  }
+}
 
 export const api = {
   async getSettings(): Promise<SystemSettings> {
@@ -14,7 +40,9 @@ export const api = {
   },
 
   async getAvailability(city: string, date: string): Promise<AvailabilitySummary> {
-    const res = await fetch(`/api/availability?city=${encodeURIComponent(city)}&date=${encodeURIComponent(date)}`);
+    const res = await fetch(
+      `/api/availability?city=${encodeURIComponent(city)}&date=${encodeURIComponent(date)}`
+    );
     const json = await res.json();
     if (!res.ok) {
       throw new Error(json.message || 'Gagal memeriksa ketersediaan armada');
@@ -30,11 +58,11 @@ export const api = {
     durationHours: number;
     customerName: string;
     customerPhone: string;
+    customerEmail?: string;
     passengerCount: number;
     pickupAddress: string;
     dropoffAddress?: string;
     notes?: string;
-    uniqueCode?: number;
   }) {
     const res = await fetch('/api/bookings/rental', {
       method: 'POST',
@@ -45,11 +73,46 @@ export const api = {
     if (!res.ok) {
       throw new Error(json.message || 'Gagal membuat booking rental');
     }
+    if (json.data?.bookingNumber && json.data?.bookingAccessToken) {
+      saveBookingAccessToken(json.data.bookingNumber, json.data.bookingAccessToken);
+    }
     return json.data;
   },
 
-  async getPaymentDetails(bookingNumber: string) {
-    const res = await fetch(`/api/payment/${bookingNumber}`);
+  async createTaxiBooking(payload: {
+    city: string;
+    date?: string;
+    time?: string;
+    customerName: string;
+    customerPhone: string;
+    customerEmail?: string;
+    passengerCount?: number;
+    pickupAddress: string;
+    dropoffAddress: string;
+    pickupLat?: number;
+    pickupLng?: number;
+    dropoffLat?: number;
+    dropoffLng?: number;
+    distanceKm?: number;
+    notes?: string;
+  }) {
+    const res = await fetch('/api/bookings/taxi', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      throw new Error(json.message || 'Gagal membuat booking taksi listrik');
+    }
+    if (json.data?.bookingNumber && json.data?.bookingAccessToken) {
+      saveBookingAccessToken(json.data.bookingNumber, json.data.bookingAccessToken);
+    }
+    return json.data;
+  },
+
+  async getPaymentDetails(bookingNumber: string): Promise<PaymentDetails> {
+    const res = await fetch(`/api/payment/${encodeURIComponent(bookingNumber)}`);
     const json = await res.json();
     if (!res.ok) {
       throw new Error(json.message || 'Gagal memuat info pembayaran');
@@ -57,47 +120,45 @@ export const api = {
     return json.booking;
   },
 
-  async processPayment(payload: { bookingNumber: string; paymentMethod: string; transactionRef?: string; proofImage?: string }) {
-    const res = await fetch('/api/payment/process', {
+  async createArtoPayLink(
+    bookingNumber: string,
+    options?: { regenerate?: boolean; customerPhone?: string }
+  ): Promise<ArtoPayLinkResponse> {
+    const token = getBookingAccessToken(bookingNumber);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) {
+      headers['x-booking-token'] = token;
+    }
+
+    const res = await fetch(`/api/payments/${encodeURIComponent(bookingNumber)}/create-link`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      headers,
+      body: JSON.stringify({
+        regenerate: Boolean(options?.regenerate),
+        customerPhone: options?.customerPhone,
+      }),
     });
     const json = await res.json();
     if (!res.ok) {
-      throw new Error(json.message || 'Gagal memproses pembayaran');
+      const err: any = new Error(json.message || 'Gagal membuat link pembayaran ArtoPay');
+      err.status = res.status;
+      err.code = json.code;
+      throw err;
     }
     return json.data;
   },
 
-  async uploadPaymentProof(bookingNumber: string, proofImage: string) {
-    const res = await fetch('/api/payment/upload-proof', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bookingNumber, proofImage }),
-    });
+  async getPaymentStatus(bookingNumber: string) {
+    const res = await fetch(`/api/payments/${encodeURIComponent(bookingNumber)}/status`);
     const json = await res.json();
     if (!res.ok) {
-      throw new Error(json.message || 'Gagal mengunggah bukti pembayaran');
+      throw new Error(json.message || 'Gagal memeriksa status pembayaran');
     }
-    return json;
-  },
-
-  async uploadQrisImage(qrisImage: string) {
-    const res = await fetch('/api/settings/upload-qris', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ qrisImage }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      throw new Error(json.message || 'Gagal memperbarui gambar QRIS');
-    }
-    return json;
+    return json.data;
   },
 
   async trackBooking(bookingNumber: string) {
-    const res = await fetch(`/api/bookings/track/${bookingNumber}`);
+    const res = await fetch(`/api/bookings/track/${encodeURIComponent(bookingNumber)}`);
     const json = await res.json();
     if (!res.ok) {
       throw new Error(json.message || 'Nomor booking tidak ditemukan');
@@ -136,7 +197,7 @@ export const api = {
   },
 
   async updateAdminVehicle(adminPin: string, id: string, data: any) {
-    const res = await fetch(`/api/admin/vehicles/${id}`, {
+    const res = await fetch(`/api/admin/vehicles/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'x-admin-key': adminPin },
       body: JSON.stringify(data),
@@ -147,7 +208,7 @@ export const api = {
   },
 
   async deleteAdminVehicle(adminPin: string, id: string) {
-    const res = await fetch(`/api/admin/vehicles/${id}`, {
+    const res = await fetch(`/api/admin/vehicles/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       headers: { 'x-admin-key': adminPin },
     });
@@ -177,7 +238,7 @@ export const api = {
   },
 
   async updateAdminDriver(adminPin: string, id: string, data: any) {
-    const res = await fetch(`/api/admin/drivers/${id}`, {
+    const res = await fetch(`/api/admin/drivers/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'x-admin-key': adminPin },
       body: JSON.stringify(data),
@@ -188,7 +249,7 @@ export const api = {
   },
 
   async getAdminCalendar(adminPin: string, date: string) {
-    const res = await fetch(`/api/admin/calendar?date=${date}`, {
+    const res = await fetch(`/api/admin/calendar?date=${encodeURIComponent(date)}`, {
       headers: { 'x-admin-key': adminPin },
     });
     const json = await res.json();
@@ -196,8 +257,15 @@ export const api = {
     return json;
   },
 
-  async getAdminBookings(adminPin: string, filters: { search?: string; status?: string; service?: string; city?: string }) {
-    const query = new URLSearchParams(filters as any).toString();
+  async getAdminBookings(
+    adminPin: string,
+    filters: { search?: string; status?: string; paymentStatus?: string; service?: string; city?: string }
+  ) {
+    const cleanParams: Record<string, string> = {};
+    for (const [k, v] of Object.entries(filters)) {
+      if (v) cleanParams[k] = v;
+    }
+    const query = new URLSearchParams(cleanParams).toString();
     const res = await fetch(`/api/admin/bookings?${query}`, {
       headers: { 'x-admin-key': adminPin },
     });
@@ -207,7 +275,7 @@ export const api = {
   },
 
   async updateAdminBooking(adminPin: string, id: string, data: any) {
-    const res = await fetch(`/api/admin/bookings/${id}`, {
+    const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', 'x-admin-key': adminPin },
       body: JSON.stringify(data),
@@ -217,11 +285,11 @@ export const api = {
     return json;
   },
 
-  async confirmAdminBookingPayment(adminPin: string, id: string, notes?: string) {
-    const res = await fetch(`/api/admin/bookings/${id}/confirm-payment`, {
+  async cancelAdminBooking(adminPin: string, id: string, reason?: string) {
+    const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-admin-key': adminPin },
-      body: JSON.stringify({ notes }),
+      body: JSON.stringify({ reason }),
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.message);
@@ -229,7 +297,9 @@ export const api = {
   },
 
   async getAdminDispatches(adminPin: string, date?: string) {
-    const url = date ? `/api/admin/driver-dispatch?date=${date}` : '/api/admin/driver-dispatch';
+    const url = date
+      ? `/api/admin/driver-dispatch?date=${encodeURIComponent(date)}`
+      : '/api/admin/driver-dispatch';
     const res = await fetch(url, {
       headers: { 'x-admin-key': adminPin },
     });
@@ -238,7 +308,13 @@ export const api = {
     return json.data;
   },
 
-  async updatePricing(adminPin: string, id: string, price: number, overtimeRate?: number, extraKmRate?: number) {
+  async updatePricing(
+    adminPin: string,
+    id: string,
+    price: number,
+    overtimeRate?: number,
+    extraKmRate?: number
+  ) {
     const res = await fetch('/api/admin/pricing/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-admin-key': adminPin },
@@ -282,7 +358,7 @@ export const api = {
   },
 
   async getDriverTrips(driverId: string) {
-    const res = await fetch(`/api/driver/${driverId}/trips`);
+    const res = await fetch(`/api/driver/${encodeURIComponent(driverId)}/trips`);
     const json = await res.json();
     if (!res.ok) throw new Error(json.message);
     return json.data;
@@ -307,7 +383,12 @@ export const api = {
     return json.data;
   },
 
-  async submitReview(payload: { customerName: string; location: string; rating: number; comment: string }) {
+  async submitReview(payload: {
+    customerName: string;
+    location: string;
+    rating: number;
+    comment: string;
+  }) {
     const res = await fetch('/api/reviews', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -327,8 +408,12 @@ export const api = {
     return json.data;
   },
 
-  async publishAdminReview(adminPin: string, id: string, status: 'published' | 'pending' = 'published') {
-    const res = await fetch(`/api/admin/reviews/${id}/publish`, {
+  async publishAdminReview(
+    adminPin: string,
+    id: string,
+    status: 'published' | 'pending' = 'published'
+  ) {
+    const res = await fetch(`/api/admin/reviews/${encodeURIComponent(id)}/publish`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', 'x-admin-key': adminPin },
       body: JSON.stringify({ status }),
@@ -339,7 +424,7 @@ export const api = {
   },
 
   async deleteAdminReview(adminPin: string, id: string) {
-    const res = await fetch(`/api/admin/reviews/${id}`, {
+    const res = await fetch(`/api/admin/reviews/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       headers: { 'x-admin-key': adminPin },
     });

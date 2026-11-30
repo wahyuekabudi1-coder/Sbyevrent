@@ -1,56 +1,62 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   X,
-  CheckCircle,
+  CheckCircle2,
   Clock,
-  QrCode,
   ShieldCheck,
   Loader2,
   AlertCircle,
   Printer,
   Copy,
   Check,
-  Upload,
-  Image as ImageIcon,
   Sparkles,
-  Phone,
   RefreshCw,
-  Building2,
-  FileCheck
+  ExternalLink,
+  CreditCard,
+  XCircle,
+  Phone,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { PaymentDetails } from '../types';
 import { Logo } from './Logo';
 
 interface PaymentModalProps {
   isOpen: boolean;
   bookingNumber: string | null;
+  returnedFromGateway?: boolean;
   onClose: () => void;
   onPaymentSuccess: (bookingNumber: string) => void;
+}
+
+function isSafeArtoPayCheckoutUrl(urlStr: string): boolean {
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'arto-pay.com' || host.endsWith('.arto-pay.com');
+  } catch {
+    return false;
+  }
 }
 
 export const PaymentModal: React.FC<PaymentModalProps> = ({
   isOpen,
   bookingNumber,
+  returnedFromGateway = false,
   onClose,
-  onPaymentSuccess
+  onPaymentSuccess,
 }) => {
-  const [booking, setBooking] = useState<any>(null);
+  const [booking, setBooking] = useState<PaymentDetails | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [isCheckingStatus, setIsCheckingStatus] = useState<boolean>(false);
+  const [isCreatingLink, setIsCreatingLink] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [isProcessing, setIsProcessing] = useState<boolean>(false);
-  const [timeLeft, setTimeLeft] = useState<number>(900); // 15 menit
-  const [isPaidSuccess, setIsPaidSuccess] = useState<boolean>(false);
-  const [copiedAmount, setCopiedAmount] = useState<boolean>(false);
-  
-  // Custom QRIS & Proof State
-  const [activeQrisUrl, setActiveQrisUrl] = useState<string>('/assets/qris-official.jpeg');
-  const [proofImage, setProofImage] = useState<string | null>(null);
-  const [isUploadingQris, setIsUploadingQris] = useState<boolean>(false);
-  const [qrisUploadSuccess, setQrisUploadSuccess] = useState<boolean>(false);
-  const [showQrisUploader, setShowQrisUploader] = useState<boolean>(false);
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const proofInputRef = useRef<HTMLInputElement>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [timeLeft, setTimeLeft] = useState<number>(0);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [readyPaymentUrl, setReadyPaymentUrl] = useState<string | null>(null);
+  const [needsPhoneVerify, setNeedsPhoneVerify] = useState<boolean>(false);
+  const [verifyPhoneInput, setVerifyPhoneInput] = useState<string>('');
 
   // Body scroll lock
   useEffect(() => {
@@ -64,152 +70,115 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     };
   }, [isOpen]);
 
+  const loadBookingDetails = useCallback(
+    async (silent = false) => {
+      if (!bookingNumber) return;
+      if (!silent) {
+        setLoading(true);
+      } else {
+        setIsCheckingStatus(true);
+      }
+      setError(null);
+
+      try {
+        const data = await api.getPaymentDetails(bookingNumber);
+        setBooking(data);
+        setTimeLeft(data.secondsLeft ?? 0);
+        if (data.paymentUrl && isSafeArtoPayCheckoutUrl(data.paymentUrl)) {
+          setReadyPaymentUrl(data.paymentUrl);
+        } else {
+          setReadyPaymentUrl(null);
+        }
+      } catch (err: any) {
+        if (!silent) {
+          setError(err.message || 'Gagal memuat informasi tagihan pesanan.');
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        } else {
+          setIsCheckingStatus(false);
+        }
+      }
+    },
+    [bookingNumber]
+  );
+
+  // Initial load on open
   useEffect(() => {
     if (isOpen && bookingNumber) {
-      loadBookingDetails();
+      setActionError(null);
+      setNeedsPhoneVerify(false);
+      setVerifyPhoneInput('');
+      setReadyPaymentUrl(null);
+      loadBookingDetails(false);
     }
-  }, [isOpen, bookingNumber]);
+  }, [isOpen, bookingNumber, loadBookingDetails]);
 
-  // Countdown timer
+  // Real-time backend polling every 6 seconds while waiting for verified ArtoPay webhook
   useEffect(() => {
-    if (!isOpen || isPaidSuccess || timeLeft <= 0) return;
+    if (!isOpen || !bookingNumber || !booking) return;
+    if (booking.paymentStatus !== 'pending') return;
+
+    const pollInterval = setInterval(() => {
+      loadBookingDetails(true);
+    }, 6000);
+
+    return () => clearInterval(pollInterval);
+  }, [isOpen, bookingNumber, booking?.paymentStatus, loadBookingDetails]);
+
+  // Countdown timer synced to server paymentExpiresAt
+  useEffect(() => {
+    if (!isOpen || !booking || booking.paymentStatus !== 'pending' || timeLeft <= 0) return;
     const timer = setInterval(() => {
-      setTimeLeft(prev => {
+      setTimeLeft((prev) => {
         if (prev <= 1) {
           clearInterval(timer);
+          loadBookingDetails(true);
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [isOpen, isPaidSuccess, timeLeft]);
+  }, [isOpen, booking?.paymentStatus, timeLeft, loadBookingDetails]);
 
-  const loadBookingDetails = async () => {
+  const handlePayNow = async (regenerate = false) => {
     if (!bookingNumber) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await api.getPaymentDetails(bookingNumber);
-      setBooking(data);
-      if (data.qrisImageUrl) {
-        setActiveQrisUrl(data.qrisImageUrl);
-      }
-      if (data.proofImageUrl) {
-        setProofImage(data.proofImageUrl);
-      }
-      if (data.secondsLeft !== undefined) {
-        setTimeLeft(data.secondsLeft);
-      }
-      if (
-        data.paymentStatus === 'paid' ||
-        data.paymentStatus === 'waiting_verification' ||
-        data.bookingStatus === 'waiting_admin_confirmation' ||
-        data.adminConfirmedAt ||
-        data.proofImageUrl
-      ) {
-        setIsPaidSuccess(true);
-      }
-    } catch (err: any) {
-      setError(err.message || 'Gagal memuat tagihan pembayaran.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Upload QRIS asli dari pemilik/merchant
-  const handleQrisFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (!file.type.startsWith('image/')) {
-      alert('Format file harus berupa gambar (JPG, PNG, WebP, SVG).');
-      return;
-    }
-
-    if (file.size > 5 * 1024 * 1024) {
-      alert('Ukuran file gambar maksimal 5MB.');
-      return;
-    }
-
-    setIsUploadingQris(true);
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const base64 = reader.result as string;
-        await api.uploadQrisImage(base64);
-        setActiveQrisUrl(base64);
-        setQrisUploadSuccess(true);
-        setTimeout(() => setQrisUploadSuccess(false), 3000);
-      } catch (err: any) {
-        alert(err.message || 'Gagal mengunggah QRIS baru.');
-      } finally {
-        setIsUploadingQris(false);
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  // Upload bukti transfer pelanggan
-  const handleProofFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (!file.type.startsWith('image/')) {
-      alert('Format file harus berupa gambar (JPG, PNG, WebP).');
-      return;
-    }
-
-    if (file.size > 5 * 1024 * 1024) {
-      alert('Ukuran gambar maksimal 5MB.');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      setProofImage(reader.result as string);
-      setError(null);
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleProcessPayment = async () => {
-    if (!bookingNumber) return;
-
-    // Validasi: Wajib unggah bukti bayar QRIS
-    if (!proofImage) {
-      setError('Mohon lampirkan foto/screenshot bukti pembayaran QRIS Anda terlebih dahulu agar admin dapat mengonfirmasi transaksi.');
-      proofInputRef.current?.click();
-      return;
-    }
-
-    setIsProcessing(true);
-    setError(null);
+    setIsCreatingLink(true);
+    setActionError(null);
 
     try {
-      const trxRef = `QRIS-${Date.now()}-${booking?.uniqueCode || Math.floor(100 + Math.random() * 899)}`;
-      await api.processPayment({
-        bookingNumber,
-        paymentMethod: 'QRIS',
-        transactionRef: trxRef,
-        proofImage: proofImage
+      const link = await api.createArtoPayLink(bookingNumber, {
+        regenerate,
+        customerPhone: verifyPhoneInput.trim() || undefined,
       });
 
-      // Reload fresh data to show full e-receipt
-      await loadBookingDetails();
-      setIsPaidSuccess(true);
-      onPaymentSuccess(bookingNumber);
+      if (!link.paymentUrl || !isSafeArtoPayCheckoutUrl(link.paymentUrl)) {
+        throw new Error('Link pembayaran dari ArtoPay tidak valid. Mohon coba beberapa saat lagi.');
+      }
+
+      setReadyPaymentUrl(link.paymentUrl);
+      setNeedsPhoneVerify(false);
+      await loadBookingDetails(true);
+
+      // Redirect customer to official ArtoPay Payment Link checkout
+      window.location.assign(link.paymentUrl);
     } catch (err: any) {
-      setError(err.message || 'Gagal memproses pengiriman bukti pembayaran QRIS.');
+      if (err?.status === 403) {
+        setNeedsPhoneVerify(true);
+      }
+      setActionError(err.message || 'Gagal menyiapkan link pembayaran ArtoPay.');
     } finally {
-      setIsProcessing(false);
+      setIsCreatingLink(false);
     }
   };
 
-  const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedAmount(true);
-    setTimeout(() => setCopiedAmount(false), 2000);
+  const handleCopy = (key: string, text: string) => {
+    if (!text) return;
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 2000);
   };
 
   const handlePrintReceipt = () => {
@@ -224,35 +193,42 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
   if (!isOpen || !bookingNumber) return null;
 
-  const totalAmount = booking?.totalAmount || 0;
-  const uniqueCode = booking?.uniqueCode || 0;
-  const basePrice = booking?.basePrice || (totalAmount - uniqueCode);
+  const isVerifiedPaid = Boolean(booking && booking.paymentStatus === 'paid' && booking.receiptEligible);
+  const isExpired = Boolean(
+    booking &&
+      (booking.paymentStatus === 'expired' ||
+        (booking.paymentStatus === 'pending' && (booking.isExpired || timeLeft <= 0)))
+  );
+  const isFailed = Boolean(booking && booking.paymentStatus === 'failed');
+  const isCancelled = Boolean(booking && booking.paymentStatus === 'cancelled');
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/75 backdrop-blur-xs overflow-y-auto print:p-0 print:bg-white">
       <div className="relative w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[94vh] flex flex-col print:max-h-none print:shadow-none print:border-none print:m-0 print:w-full print:rounded-none">
-        
-        {/* Header Pembayaran QRIS Resmi */}
-        <div className="px-4 sm:px-6 py-3.5 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white flex items-center justify-between shrink-0 print:hidden">
+        {/* Header Modal Pembayaran ArtoPay */}
+        <div className="px-4 sm:px-6 py-3.5 bg-gradient-to-r from-brand-primary via-slate-900 to-brand-primary text-white flex items-center justify-between shrink-0 print:hidden">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-red-600 text-white flex items-center justify-center font-black text-xs shadow-xs tracking-tighter">
-              QRIS
+            <div className="w-9 h-9 rounded-xl bg-brand-teal text-white flex items-center justify-center shadow-xs">
+              <ShieldCheck className="w-5 h-5 text-brand-lime" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <span className="font-extrabold text-xs sm:text-sm tracking-tight">Pembayaran QRIS Resmi</span>
-                <span className="text-[9px] bg-red-500/20 text-red-400 border border-red-500/30 px-1.5 py-0.5 rounded font-mono font-bold">
-                  Standar BI &amp; ASPI
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-display font-bold text-sm sm:text-[15px] tracking-tight">
+                  {isVerifiedPaid ? 'Kwitansi Resmi (E-Receipt)' : 'Pembayaran Resmi ArtoPay'}
+                </span>
+                <span className="font-sans text-[11px] bg-brand-lime/15 text-brand-lime border border-brand-lime/30 px-2 py-0.5 rounded font-semibold">
+                  {isVerifiedPaid ? 'LUNAS' : 'Payment Link'}
                 </span>
               </div>
-              <span className="text-[10px] sm:text-[11px] text-slate-400 block font-mono">
-                SURABAYA EV RENT (PT SAWAH JAYA TRANS)
+              <span className="font-sans text-xs text-slate-300 block">
+                Surabaya EV Rent · PT Sawah Jaya Trans
               </span>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
+            className="p-2 text-slate-300 hover:text-white rounded-lg hover:bg-white/10 transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
             aria-label="Tutup pembayaran"
           >
             <X className="w-5 h-5" />
@@ -262,433 +238,441 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         {loading ? (
           <div className="p-8 sm:p-14 flex flex-col items-center justify-center text-slate-500 space-y-3 flex-1">
             <Loader2 className="w-9 h-9 animate-spin text-brand-teal" />
-            <p className="text-xs sm:text-sm font-semibold">Menyiapkan Barcode QRIS &amp; Kode Unik Pembayaran...</p>
+            <p className="type-body-sm font-medium">Memuat rincian pesanan &amp; status pembayaran...</p>
           </div>
-        ) : error ? (
+        ) : error || !booking ? (
           <div className="p-6 sm:p-8 text-center space-y-4 flex-1">
             <AlertCircle className="w-10 h-10 text-rose-500 mx-auto" />
-            <p className="text-xs sm:text-sm text-slate-700 font-medium">{error}</p>
+            <p className="type-body-sm text-slate-700 font-medium">
+              {error || 'Data pesanan tidak ditemukan.'}
+            </p>
             <button
+              type="button"
               onClick={onClose}
-              className="px-5 py-2.5 text-xs font-bold bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-800 min-h-[44px] cursor-pointer"
+              className="px-5 py-2.5 type-btn-sm bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-800 min-h-[44px] cursor-pointer"
             >
               Tutup
             </button>
           </div>
-        ) : isPaidSuccess ? (
-          /* ======================================================== */
-          /* TAMPILAN E-RECEIPT RESMI (BUKTI PEMESANAN & PEMBAYARAN)   */
-          /* ======================================================== */
+        ) : isVerifiedPaid ? (
+          /* ================================================================== */
+          /* STATE 2: KWITANSI / E-RECEIPT RESMI LUNAS (HANYA SETELAH WEBHOOK)  */
+          /* ================================================================== */
           <div className="p-4 sm:p-7 overflow-y-auto flex-1 space-y-4 bg-slate-50/50 print:p-6 print:bg-white">
-            
-            {/* Kop E-Receipt */}
             <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-2xs space-y-4 print:border-none print:shadow-none print:p-0">
-              
+              {/* Kop Kwitansi */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-200 gap-3">
                 <div>
                   <Logo className="h-10 sm:h-12" showSubtitle={true} />
-                  <span className="text-[10px] text-slate-400 block mt-1 font-mono">
-                    Layanan Rental Mobil Listrik Resmi Jawa Timur
+                  <span className="type-helper text-slate-500 block mt-1">
+                    PT Sawah Jaya Trans · Layanan Mobil Listrik Jawa Timur
                   </span>
                 </div>
-                
-                {/* Stempel / Badge Status */}
+
                 <div className="text-left sm:text-right">
-                  {booking?.adminConfirmedAt ? (
-                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-extrabold border border-emerald-300 shadow-2xs">
-                      <CheckCircle className="w-4 h-4 text-emerald-700" />
-                      <span>PEMBAYARAN TERKONFIRMASI (LUNAS)</span>
-                    </div>
-                  ) : (
-                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-extrabold border border-amber-300 shadow-2xs">
-                      <Clock className="w-4 h-4 text-amber-700 animate-pulse" />
-                      <span>MENUNGGU KONFIRMASI MANUAL ADMIN</span>
-                    </div>
-                  )}
-                  <span className="text-[10px] text-slate-500 block mt-1">
-                    {booking?.adminConfirmedAt ? (
-                      <span className="text-emerald-700 font-semibold">Diverifikasi Admin: {new Date(booking.adminConfirmedAt).toLocaleString('id-ID')}</span>
-                    ) : (
-                      <span>Bukti Diterima · Menunggu Pengecekan Mutasi</span>
-                    )}
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 font-display text-xs font-bold border border-emerald-300 shadow-2xs">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                    <span>LUNAS · Terverifikasi</span>
+                  </div>
+                  <span className="type-helper text-emerald-700 font-medium block mt-1 num-tabular">
+                    Pembayaran Dikonfirmasi Otomatis via ArtoPay
                   </span>
                 </div>
               </div>
 
               {/* Judul Dokumen */}
               <div className="text-center py-1">
-                <h2 className="text-base sm:text-lg font-black text-brand-primary uppercase tracking-tight">
-                  E-RECEIPT BUKTI PEMBAYARAN RESMI
+                <h2 className="type-h4 font-bold text-brand-primary">
+                  Kwitansi / E-Receipt Pembayaran Resmi
                 </h2>
-                <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                  No. Bukti: SJT-{booking.bookingNumber} · Dicetak Otomatis oleh Sistem
+                <p className="type-caption text-slate-500 num-tabular mt-0.5">
+                  Dokumen Sah · Diverifikasi Sistem Payment Gateway ArtoPay
                 </p>
               </div>
 
-              {/* Rincian Finansial & Kode Unik */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-                <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
-                  <span className="text-slate-500">Nomor Pesanan:</span>
+              {/* Rincian Transaksi */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2 type-body-sm">
+                <div className="flex justify-between items-center gap-2 py-1 border-b border-slate-200/60">
+                  <span className="text-slate-500">Nomor Booking</span>
                   <div className="flex items-center gap-1.5">
-                    <span className="font-mono font-bold text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-200">
+                    <span className="font-display font-bold text-slate-900 num-tabular bg-white px-2.5 py-0.5 rounded border border-slate-200">
                       {booking.bookingNumber}
                     </span>
                     <button
                       type="button"
-                      onClick={() => handleCopy(booking.bookingNumber)}
-                      className="px-2 py-1 rounded bg-brand-mint hover:bg-brand-teal hover:text-white text-[10px] font-bold text-brand-teal transition-colors cursor-pointer flex items-center gap-1 shadow-2xs"
-                      title="Salin Kode Pemesanan untuk Pelacakan"
+                      onClick={() => handleCopy('booking', booking.bookingNumber)}
+                      className="px-2 py-1 rounded bg-brand-mint hover:bg-brand-teal hover:text-white font-display text-xs font-bold text-brand-teal transition-colors cursor-pointer flex items-center gap-1 print:hidden"
                     >
-                      <Copy className="w-3 h-3" />
-                      <span>{copiedAmount ? 'Tersalin' : 'Salin'}</span>
+                      {copiedKey === 'booking' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedKey === 'booking' ? 'Tersalin' : 'Salin'}</span>
                     </button>
                   </div>
                 </div>
-                <div className="flex justify-between py-1 border-b border-slate-200/60">
-                  <span className="text-slate-500">Waktu Pembayaran:</span>
-                  <span className="font-semibold text-slate-900">
-                    {booking.paidAt ? new Date(booking.paidAt).toLocaleString('id-ID') : new Date().toLocaleString('id-ID')} WIB
+
+                {booking.providerTransactionId && (
+                  <div className="flex justify-between items-center gap-2 py-1 border-b border-slate-200/60">
+                    <span className="text-slate-500">ID Transaksi ArtoPay</span>
+                    <span className="font-mono text-xs font-semibold text-slate-800 text-right break-all">
+                      {booking.providerTransactionId}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex justify-between gap-2 py-1 border-b border-slate-200/60">
+                  <span className="text-slate-500">Waktu Pembayaran</span>
+                  <span className="font-medium text-slate-900 num-tabular text-right">
+                    {booking.paymentPaidAt
+                      ? `${new Date(booking.paymentPaidAt).toLocaleString('id-ID')} WIB`
+                      : '-'}
                   </span>
                 </div>
-                <div className="flex justify-between py-1 border-b border-slate-200/60">
-                  <span className="text-slate-500">Metode Pembayaran:</span>
-                  <span className="font-bold text-red-600 flex items-center gap-1">
-                    <span className="bg-red-600 text-white text-[9px] font-black px-1 rounded">QRIS</span>
-                    <span>Nasional (Semua Bank &amp; E-Wallet)</span>
+
+                <div className="flex justify-between gap-2 py-1 border-b border-slate-200/60">
+                  <span className="text-slate-500">Metode Pembayaran</span>
+                  <span className="font-semibold text-brand-primary text-right">
+                    {booking.paymentMethod || 'ArtoPay Digital Payment'}
                   </span>
                 </div>
-                <div className="flex justify-between py-1 border-b border-slate-200/60">
-                  <span className="text-slate-500">Tarif Sewa Pokok:</span>
-                  <span className="font-semibold text-slate-800">Rp{basePrice.toLocaleString('id-ID')}</span>
+
+                <div className="flex justify-between gap-2 py-1 border-b border-slate-200/60">
+                  <span className="text-slate-500">Status Pembayaran</span>
+                  <span className="font-display font-bold text-emerald-700">LUNAS (PAID)</span>
                 </div>
-                <div className="flex justify-between py-1 border-b border-slate-200/60">
-                  <span className="text-slate-500 flex items-center gap-1">
-                    <span>Kode Unik Verifikasi:</span>
-                    <span className="text-[10px] text-slate-400 font-mono">(Strictly &lt; Rp1.000)</span>
+
+                <div className="flex justify-between gap-2 py-1 border-b border-slate-200/60">
+                  <span className="text-slate-500">Tarif Layanan Resmi</span>
+                  <span className="font-display font-bold text-slate-800 num-tabular">
+                    Rp{booking.basePrice.toLocaleString('id-ID')}
                   </span>
-                  <span className="font-bold text-brand-teal">+Rp{uniqueCode}</span>
                 </div>
-                <div className="flex justify-between pt-1.5 text-sm font-extrabold text-slate-900">
-                  <span>Total yang Ditransfer:</span>
-                  <span className="text-base font-black text-brand-teal font-mono">
-                    Rp{totalAmount.toLocaleString('id-ID')}
+
+                <div className="flex justify-between items-baseline pt-2 font-display text-[15px] font-bold text-slate-900">
+                  <span>Total Dibayar</span>
+                  <span className="font-display text-lg sm:text-xl font-extrabold text-brand-teal num-tabular">
+                    Rp{booking.totalAmount.toLocaleString('id-ID')}
                   </span>
                 </div>
               </div>
 
-              {/* Rincian Jadwal & Unit Armada */}
-              <div className="p-4 rounded-xl bg-brand-mint/40 border border-brand-teal/20 space-y-2 text-xs">
-                <div className="font-bold text-brand-primary flex items-center gap-1.5 mb-1">
-                  <Sparkles className="w-3.5 h-3.5 text-brand-lime" />
-                  <span>Rincian Layanan &amp; Penjemputan:</span>
+              {/* Rincian Layanan & Pelanggan */}
+              <div className="p-4 rounded-xl bg-brand-mint/40 border border-brand-teal/20 space-y-2.5 type-body-sm">
+                <div className="font-display font-bold text-brand-primary flex items-center gap-1.5 mb-1">
+                  <Sparkles className="w-3.5 h-3.5 text-brand-teal" />
+                  <span>Rincian Layanan &amp; Penjemputan</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-700">
                   <div>
-                    <span className="text-slate-500 block text-[11px]">Kota Layanan:</span>
-                    <strong className="text-brand-primary">{booking.city}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block text-[11px]">Jadwal Tanggal &amp; Jam:</span>
-                    <strong className="text-brand-primary">{booking.bookingDate} · Pukul {booking.bookingTime} WIB</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block text-[11px]">Jenis Layanan:</span>
-                    <strong className="text-brand-primary">
-                      Rental Mobil Listrik (Harian)
+                    <span className="type-caption text-slate-500 block">Jenis Layanan</span>
+                    <strong className="font-semibold text-brand-primary">
+                      {booking.serviceType === 'taxi'
+                        ? 'Taksi Mobil Listrik'
+                        : `Rental Mobil Listrik (${booking.vehicleModel})`}
                     </strong>
                   </div>
                   <div>
-                    <span className="text-slate-500 block text-[11px]">
-                      Durasi Paket:
+                    <span className="type-caption text-slate-500 block">Kota Layanan</span>
+                    <strong className="font-semibold text-brand-primary">{booking.city}</strong>
+                  </div>
+                  <div>
+                    <span className="type-caption text-slate-500 block">Jadwal Penjemputan</span>
+                    <strong className="font-semibold text-brand-primary num-tabular">
+                      {booking.bookingDate} · Pukul {booking.bookingTime} WIB
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="type-caption text-slate-500 block">
+                      {booking.serviceType === 'taxi' ? 'Estimasi Jarak' : 'Paket Durasi'}
                     </span>
-                    <strong className="text-brand-primary">
-                      Paket {booking.durationHours} Jam (Termasuk Driver &amp; Listrik)
+                    <strong className="font-semibold text-brand-primary num-tabular">
+                      {booking.serviceType === 'taxi'
+                        ? `${booking.distanceKm || '-'} km`
+                        : `Paket ${booking.durationHours} Jam (Batas ${booking.kmLimit} km)`}
                     </strong>
                   </div>
                 </div>
 
                 <div className="pt-2 border-t border-brand-teal/15">
-                  <span className="text-slate-500 block text-[11px]">Nama &amp; Kontak Pemesan:</span>
-                  <strong className="text-brand-primary">{booking.customerName} ({booking.customerPhone})</strong>
+                  <span className="type-caption text-slate-500 block">Nama &amp; Kontak Pelanggan</span>
+                  <strong className="font-semibold text-brand-primary num-tabular">
+                    {booking.customerName} ({booking.customerPhone})
+                  </strong>
                 </div>
 
                 <div className="pt-1 space-y-1">
-                  <div>
-                    <span className="text-slate-500 block text-[11px]">
-                      Titik Alamat Penjemputan:
-                    </span>
-                    <p className="font-semibold text-slate-800 text-[11px] leading-relaxed">
-                      {booking.pickupAddress}
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {/* Bukti Transfer jika sudah dilampirkan */}
-              {proofImage && (
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                  <span className="text-slate-500 block text-[11px] font-bold mb-1.5 flex items-center gap-1">
-                    <FileCheck className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Lampiran Bukti Transfer Pelanggan:</span>
-                  </span>
-                  <img
-                    src={proofImage}
-                    alt="Bukti Transfer"
-                    className="max-h-36 rounded-lg border border-slate-300 object-contain mx-auto"
-                  />
-                </div>
-              )}
-
-              {/* Keterangan Proses Verifikasi Manual oleh Admin */}
-              <div className={`p-3.5 rounded-xl border text-[11px] space-y-1.5 ${
-                booking?.adminConfirmedAt 
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950' 
-                  : 'bg-amber-50 border-amber-200 text-amber-900'
-              }`}>
-                <div className="flex items-center justify-between">
-                  <p className="font-bold flex items-center gap-1.5">
-                    {booking?.adminConfirmedAt ? (
-                      <>
-                        <CheckCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span>Pembayaran Telah Dikonfirmasi Manual oleh Admin</span>
-                      </>
-                    ) : (
-                      <>
-                        <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                        <span>Proses Konfirmasi Manual oleh Admin:</span>
-                      </>
-                    )}
-                  </p>
-                  {!booking?.adminConfirmedAt && (
-                    <button
-                      type="button"
-                      onClick={() => loadBookingDetails()}
-                      className="px-2 py-0.5 rounded bg-amber-200/70 hover:bg-amber-300 text-[10px] font-bold text-amber-900 transition-colors cursor-pointer"
-                      title="Periksa apakah admin sudah mengonfirmasi"
-                    >
-                      Cek Status Terkini
-                    </button>
+                  <span className="type-caption text-slate-500 block">Titik Alamat Penjemputan</span>
+                  <p className="font-medium text-slate-800 leading-relaxed">{booking.pickupAddress}</p>
+                  {booking.dropoffAddress && booking.dropoffAddress !== '-' && (
+                    <>
+                      <span className="type-caption text-slate-500 block pt-1">Tujuan</span>
+                      <p className="font-medium text-slate-800 leading-relaxed">
+                        {booking.dropoffAddress}
+                      </p>
+                    </>
                   )}
                 </div>
-                <p className="leading-relaxed">
-                  {booking?.adminConfirmedAt ? (
-                    <span>
-                      Admin telah memverifikasi mutasi rekening dengan nominal tepat beserta kode unik <strong>+Rp{uniqueCode}</strong>. Armada dan driver resmi telah dijadwalkan. Admin akan segera menghubungi WhatsApp Anda untuk koordinasi teknis penjemputan.
-                    </span>
-                  ) : (
-                    <span>
-                      Bukti transfer QRIS Anda telah berhasil diunggah dan disimpan ke sistem. Admin kami sedang memverifikasi mutasi bank/settlement secara manual berdasarkan kode unik <strong>+Rp{uniqueCode}</strong>. Setelah dikonfirmasi, status pesanan otomatis terverifikasi dan admin langsung melakukan follow up via WhatsApp.
-                    </span>
-                  )}
-                </p>
               </div>
-
             </div>
 
-            {/* Tombol Aksi E-Receipt */}
-            <div className="pt-2 flex flex-col sm:flex-row items-center gap-2.5 print:hidden">
+            {/* Tombol Aksi Kwitansi */}
+            <div className="pt-1 flex flex-col sm:flex-row items-center gap-2.5 print:hidden">
               <button
                 type="button"
-                onClick={onClose}
-                className="w-full py-3.5 px-5 rounded-xl bg-brand-teal hover:bg-brand-teal-hover text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs min-h-[46px]"
+                onClick={handlePrintReceipt}
+                className="w-full sm:w-auto px-5 py-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 type-btn-sm flex items-center justify-center gap-2 transition-colors cursor-pointer min-h-[46px]"
               >
-                <Check className="w-4 h-4 text-brand-lime" />
-                <span>Simpan Bukti &amp; Selesai</span>
+                <Printer className="w-4 h-4 text-brand-teal" />
+                <span>Cetak / Simpan PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onPaymentSuccess(booking.bookingNumber);
+                  onClose();
+                }}
+                className="w-full sm:flex-1 py-3.5 px-5 rounded-xl bg-brand-teal hover:bg-brand-teal-hover text-white type-btn flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs min-h-[46px]"
+              >
+                <CheckCircle2 className="w-4 h-4 text-brand-lime" />
+                <span>Lihat Detail Driver &amp; Selesai</span>
               </button>
             </div>
-
           </div>
         ) : (
-          /* ======================================================== */
-          /* LAYAR PEMBAYARAN QRIS RESMI LANGSUNG (SCAN & BAYAR)      */
-          /* ======================================================== */
+          /* ================================================================== */
+          /* STATE 1 & 3: KONFIRMASI BOOKING (PENDING / FAILED / EXPIRED)       */
+          /* ================================================================== */
           <div className="p-4 sm:p-6 space-y-4 sm:space-y-5 overflow-y-auto flex-1">
-            
-            {/* Countdown Lock Banner */}
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between text-xs">
-              <div className="flex items-center gap-1.5 sm:gap-2 text-amber-900 font-medium">
-                <Clock className="w-4 h-4 text-amber-700 shrink-0" />
-                <span>Selesaikan pembayaran dalam:</span>
-              </div>
-              <div className="font-mono font-bold text-xs sm:text-sm text-amber-800 bg-amber-100/90 px-2 py-0.5 rounded">
-                {formatTimer(timeLeft)}
-              </div>
-            </div>
-
-            {/* Total Tagihan dengan Kode Unik (< Rp1.000) */}
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>Rincian Tagihan Resmi:</span>
-                <span className="font-mono font-bold text-slate-700">Ref: {booking.bookingNumber}</span>
-              </div>
-
-              <div className="flex justify-between text-xs text-slate-600">
-                <span>Tarif Paket ({booking.vehicleModel}):</span>
-                <span className="font-semibold text-slate-900">Rp{basePrice.toLocaleString('id-ID')}</span>
-              </div>
-
-              <div className="flex justify-between text-xs text-slate-600">
-                <span className="flex items-center gap-1 text-brand-teal font-semibold">
-                  <span>Kode Unik Verifikasi Transaksi:</span>
-                </span>
-                <span className="font-bold text-brand-teal font-mono">+Rp{uniqueCode}</span>
-              </div>
-
-              <div className="pt-2 border-t border-slate-200 flex items-baseline justify-between">
-                <div>
-                  <span className="text-[11px] text-slate-500 block">Total Transfer Tepat:</span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xl sm:text-2xl font-black text-brand-primary font-mono">
-                      Rp{totalAmount.toLocaleString('id-ID')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(totalAmount.toString())}
-                      className="px-2 py-1 rounded-md bg-white border border-slate-300 hover:border-brand-teal text-[10px] font-bold text-slate-700 hover:text-brand-teal transition-colors cursor-pointer flex items-center gap-1 shadow-2xs"
-                      title="Salin total nominal tepat"
-                    >
-                      {copiedAmount ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3 text-brand-teal" />}
-                      <span>{copiedAmount ? 'Tersalin' : 'Salin'}</span>
-                    </button>
-                  </div>
-                </div>
-                <span className="text-[10px] text-amber-700 font-semibold bg-amber-100/70 px-2 py-1 rounded">
-                  Wajib Sesuai 3 Digit Akhir
-                </span>
-              </div>
-            </div>
-
-              {/* QRIS Scan Area */}
-              <div className="relative p-4 sm:p-5 rounded-2xl border-2 border-brand-teal/40 bg-gradient-to-b from-brand-mint/40 via-white to-brand-mint/20 text-center space-y-3 overflow-hidden shadow-xs">
-                {/* Accent top stripe */}
-                <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-brand-lime via-brand-teal to-brand-primary" />
-
-                <div className="flex items-center justify-center pb-2 border-b border-brand-teal/20 text-xs gap-2">
-                  <span className="bg-red-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded shadow-2xs">QRIS</span>
-                  <span className="font-extrabold text-slate-900">Scan Barcode QRIS Resmi di Bawah Ini</span>
-                </div>
-
-                {/* Gambar QRIS Utama */}
-                <div className="max-w-[280px] sm:max-w-[320px] mx-auto bg-white p-2 rounded-2xl border-2 border-slate-200 shadow-sm">
-                  <img
-                    src={activeQrisUrl}
-                    alt="QRIS Resmi OTI*SMART JOURNEY"
-                    className="w-full h-auto rounded-xl object-contain mx-auto"
-                  />
-                </div>
-
-                {/* Identitas Rekening Perusahaan & Instruksi Scan */}
-                <div className="space-y-2 pt-1">
-                  <div className="text-xs font-black text-brand-primary uppercase tracking-tight">
-                    OTI*SMART JOURNEY · PT SAWAH JAYA TRANS
-                  </div>
-                  
-                  {/* Rekening Perusahaan Resmi 0113528246 */}
-                  <div className="inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-brand-teal/30 shadow-2xs">
-                    <span className="text-[10px] text-slate-500 font-bold">Rekening Perusahaan (BCA):</span>
-                    <strong className="text-xs sm:text-sm font-mono font-extrabold text-brand-teal">0113528246</strong>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy('0113528246')}
-                      className="px-2 py-0.5 rounded bg-brand-mint hover:bg-brand-teal hover:text-white text-[10px] font-bold text-brand-teal transition-all cursor-pointer flex items-center gap-1 shadow-2xs"
-                      title="Salin nomor rekening"
-                    >
-                      <Copy className="w-3 h-3" />
-                      <span>Salin No. Rek</span>
-                    </button>
-                    <span className="text-[10px] text-slate-500 font-semibold">a/n PT Sawah Jaya Trans</span>
-                  </div>
-
-                  <p className="text-[11px] text-slate-600 max-w-md mx-auto leading-relaxed pt-1">
-                    Buka aplikasi m-Banking (<strong>BCA, Mandiri, BRI, BNI</strong>) atau e-Wallet (<strong>GoPay, OVO, ShopeePay, DANA</strong>), scan barcode QRIS di atas atau transfer ke rekening perusahaan dan pastikan nominal transfer tepat <strong>Rp{totalAmount.toLocaleString('id-ID')}</strong>.
+            {/* Banner jika kembali dari ArtoPay namun webhook belum tiba */}
+            {returnedFromGateway && booking.paymentStatus === 'pending' && (
+              <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 type-body-sm flex items-start gap-2.5">
+                <Clock className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-display font-bold">Menunggu Konfirmasi Otomatis ArtoPay</p>
+                  <p className="text-xs leading-relaxed">
+                    Jika Anda baru saja menyelesaikan pembayaran, sistem sedang menunggu notifikasi webhook resmi dari ArtoPay. Halaman ini akan otomatis memperbarui status menjadi <strong>LUNAS</strong> begitu terverifikasi.
                   </p>
                 </div>
-
               </div>
+            )}
 
-            {/* Lampirkan Bukti Transfer (Wajib diunggah pelanggan) */}
-            <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                  <ImageIcon className="w-4 h-4 text-brand-teal" />
-                  <span>Unggah Bukti Pembayaran QRIS (Wajib):</span>
-                </label>
-                {proofImage && (
+            {/* Status Banner */}
+            {isFailed ? (
+              <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 space-y-1.5">
+                <div className="flex items-center gap-2 font-display font-bold text-sm">
+                  <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>Pembayaran Gagal</span>
+                </div>
+                <p className="type-body-sm text-rose-800">
+                  Transaksi sebelumnya tidak berhasil diproses oleh ArtoPay. Anda dapat membuat link pembayaran baru untuk nomor booking ini tanpa perlu mengisi formulir ulang.
+                </p>
+              </div>
+            ) : isExpired ? (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1.5">
+                <div className="flex items-center gap-2 font-display font-bold text-sm">
+                  <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>Batas Waktu Pembayaran Kedaluwarsa</span>
+                </div>
+                <p className="type-body-sm text-amber-900/90">
+                  Sesi pembayaran untuk pesanan ini telah habis dan kunci armada sementara dilepas. Selama unit masih tersedia, Anda dapat membuat link pembayaran baru.
+                </p>
+              </div>
+            ) : isCancelled ? (
+              <div className="p-4 rounded-xl bg-slate-100 border border-slate-300 text-slate-800 space-y-1">
+                <div className="flex items-center gap-2 font-display font-bold text-sm">
+                  <XCircle className="w-4 h-4 text-slate-600 shrink-0" />
+                  <span>Pesanan Dibatalkan</span>
+                </div>
+                <p className="type-body-sm text-slate-600">
+                  Pesanan ini telah dibatalkan. Silakan buat pemesanan baru apabila masih memerlukan layanan.
+                </p>
+              </div>
+            ) : (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 type-body-sm">
+                <div className="flex items-center gap-2 text-amber-900 font-medium">
+                  <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>Status: <strong>Menunggu Pembayaran</strong></span>
+                </div>
+                <div className="font-display font-bold text-sm sm:text-base text-amber-800 bg-amber-100/90 px-2.5 py-0.5 rounded num-tabular">
+                  {formatTimer(timeLeft)}
+                </div>
+              </div>
+            )}
+
+            {/* Ringkasan Konfirmasi Booking (BUKAN Kwitansi Lunas) */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
+                <span className="type-caption uppercase tracking-wider text-slate-500">
+                  Konfirmasi Booking
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-display text-xs sm:text-sm font-bold text-brand-primary num-tabular bg-white px-2.5 py-0.5 rounded border border-slate-200">
+                    {booking.bookingNumber}
+                  </span>
                   <button
                     type="button"
-                    onClick={() => setProofImage(null)}
-                    className="text-[10px] text-rose-600 hover:underline cursor-pointer font-semibold"
+                    onClick={() => handleCopy('ref', booking.bookingNumber)}
+                    className="px-2 py-1 rounded bg-brand-mint hover:bg-brand-teal hover:text-white font-display text-xs font-bold text-brand-teal transition-colors cursor-pointer flex items-center gap-1"
                   >
-                    Ganti Bukti
+                    {copiedKey === 'ref' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedKey === 'ref' ? 'Tersalin' : 'Salin'}</span>
                   </button>
-                )}
+                </div>
               </div>
 
-              <input
-                ref={proofInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handleProofFileChange}
-                className="hidden"
-              />
-
-              {proofImage ? (
-                <div className="flex items-center gap-3 p-2.5 bg-white rounded-lg border border-emerald-300 shadow-2xs">
-                  <img
-                    src={proofImage}
-                    alt="Preview Bukti"
-                    className="w-14 h-14 object-cover rounded-md border border-slate-200 shadow-xs"
-                  />
-                  <div className="flex-1 text-[11px]">
-                    <span className="font-bold text-emerald-800 block flex items-center gap-1">
-                      <CheckCircle className="w-3.5 h-3.5 text-emerald-600" /> Bukti Pembayaran Siap Dikirim
-                    </span>
-                    <span className="text-slate-500 text-[10px] block mt-0.5">
-                      Akan diverifikasi manual oleh admin dengan mutasi bank
-                    </span>
-                  </div>
+              <div className="space-y-1.5 type-body-sm">
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Layanan</span>
+                  <span className="font-semibold text-slate-900 text-right">
+                    {booking.serviceType === 'taxi'
+                      ? `Taksi Listrik (${booking.distanceKm || '-'} km)`
+                      : `Rental ${booking.vehicleModel} · ${booking.durationHours} Jam`}
+                  </span>
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => proofInputRef.current?.click()}
-                  className="w-full py-3 px-3 border-2 border-dashed border-brand-teal/40 hover:border-brand-teal rounded-xl bg-white text-xs font-bold text-brand-teal hover:bg-brand-mint/20 transition-all flex items-center justify-center gap-2 cursor-pointer shadow-2xs min-h-[46px]"
-                >
-                  <Upload className="w-4 h-4 text-brand-teal" />
-                  <span>Pilih / Upload Struk / Bukti Bayar QRIS</span>
-                </button>
-              )}
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Wilayah &amp; Jadwal</span>
+                  <span className="font-medium text-slate-900 num-tabular text-right">
+                    {booking.city} · {booking.bookingDate} ({booking.bookingTime} WIB)
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Pemesan</span>
+                  <span className="font-medium text-slate-900 num-tabular text-right">
+                    {booking.customerName} ({booking.customerPhone})
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500 shrink-0">Penjemputan</span>
+                  <span className="font-medium text-slate-800 text-right line-clamp-2">
+                    {booking.pickupAddress}
+                  </span>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 flex flex-wrap items-baseline justify-between gap-2">
+                <div>
+                  <span className="type-caption text-slate-500 block">Total Tagihan Resmi</span>
+                  <span className="font-display text-2xl sm:text-[28px] font-extrabold text-brand-primary num-tabular tracking-tight leading-none">
+                    Rp{booking.totalAmount.toLocaleString('id-ID')}
+                  </span>
+                </div>
+                <span className="type-caption text-brand-teal font-semibold bg-brand-mint px-2.5 py-1 rounded">
+                  Tanpa Kode Unik · Verifikasi Otomatis
+                </span>
+              </div>
             </div>
 
-            {/* Tombol Eksekusi: Kirim Bukti & Minta Konfirmasi Admin */}
-            <div className="pt-2 space-y-2">
-              <button
-                type="button"
-                onClick={handleProcessPayment}
-                disabled={isProcessing}
-                className="w-full py-4 px-4 font-black text-sm text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm cursor-pointer transition-all flex items-center justify-center gap-2 disabled:opacity-50 min-h-[48px]"
-              >
-                {isProcessing ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin text-brand-lime" />
-                    <span>Mengirim Bukti & Menerbitkan E-Receipt...</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle className="w-4 h-4 text-brand-lime" />
-                    <span>Kirim Bukti Pembayaran &amp; Minta Konfirmasi Admin</span>
-                  </>
-                )}
-              </button>
-
-              <p className="text-center text-[10px] text-slate-500 leading-relaxed">
-                Setelah bukti dikirim, E-Receipt resmi diterbitkan dan pesanan langsung masuk antrean untuk diverifikasi manual oleh admin sebelum armada diberangkatkan.
+            {/* Info Metode Pembayaran ArtoPay */}
+            <div className="p-4 rounded-xl bg-brand-mint/40 border border-brand-teal/20 space-y-2">
+              <div className="flex items-center gap-2 font-display text-sm font-bold text-brand-primary">
+                <CreditCard className="w-4 h-4 text-brand-teal shrink-0" />
+                <span>Checkout Aman melalui ArtoPay Payment Link</span>
+              </div>
+              <p className="type-body-sm text-slate-600 leading-relaxed">
+                Anda akan diarahkan ke halaman pembayaran resmi ArtoPay yang mendukung QRIS, Virtual Account, E-Wallet, dan Kartu. Kwitansi resmi (E-Receipt) otomatis diterbitkan segera setelah pembayaran terkonfirmasi.
               </p>
             </div>
 
+            {/* Verifikasi kepemilikan (jika dibuka dari perangkat/sesi baru) */}
+            {needsPhoneVerify && (
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                <label className="type-label text-brand-primary flex items-center gap-1.5">
+                  <Phone className="w-3.5 h-3.5 text-brand-teal" />
+                  <span>Konfirmasi Nomor WhatsApp Pemesan</span>
+                </label>
+                <input
+                  type="tel"
+                  value={verifyPhoneInput}
+                  onChange={(e) => setVerifyPhoneInput(e.target.value)}
+                  placeholder="Masukkan nomor WA saat booking (contoh: 081234567890)"
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white type-input text-slate-900 num-tabular focus:outline-none focus:border-brand-teal"
+                />
+              </div>
+            )}
+
+            {/* Pesan Error Aksi */}
+            {actionError && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 type-body-sm flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{actionError}</span>
+              </div>
+            )}
+
+            {/* Fallback tautan langsung jika Payment Link sudah terbuat */}
+            {readyPaymentUrl && booking.paymentStatus === 'pending' && !isExpired && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-emerald-900 font-medium">
+                  Link pembayaran ArtoPay siap dibuka:
+                </span>
+                <a
+                  href={readyPaymentUrl}
+                  target="_top"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-display font-bold text-brand-teal hover:underline"
+                >
+                  <span>Buka Halaman ArtoPay</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            )}
+
+            {/* Tombol Aksi Utama */}
+            <div className="pt-1 space-y-2.5">
+              {!isCancelled && (!isExpired && !isFailed) && (
+                <button
+                  type="button"
+                  onClick={() => handlePayNow(false)}
+                  disabled={isCreatingLink}
+                  className="w-full py-4 px-4 type-btn text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm cursor-pointer transition-all flex items-center justify-center gap-2 disabled:opacity-50 min-h-[48px]"
+                >
+                  {isCreatingLink ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin text-brand-lime" />
+                      <span>Menyiapkan Halaman ArtoPay...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-4 h-4 text-brand-lime" />
+                      <span>Bayar Sekarang</span>
+                      <ExternalLink className="w-4 h-4 text-brand-lime" />
+                    </>
+                  )}
+                </button>
+              )}
+
+              {(isExpired || isFailed) && booking.canRegenerateLink && (
+                <button
+                  type="button"
+                  onClick={() => handlePayNow(true)}
+                  disabled={isCreatingLink}
+                  className="w-full py-4 px-4 type-btn text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm cursor-pointer transition-all flex items-center justify-center gap-2 disabled:opacity-50 min-h-[48px]"
+                >
+                  {isCreatingLink ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin text-brand-lime" />
+                      <span>Membuat Link Pembayaran Baru...</span>
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="w-4 h-4 text-brand-lime" />
+                      <span>Buat Link Pembayaran Baru</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              {!isCancelled && (
+                <button
+                  type="button"
+                  onClick={() => loadBookingDetails(true)}
+                  disabled={isCheckingStatus}
+                  className="w-full py-3 px-4 type-btn-sm text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer min-h-[44px]"
+                >
+                  <RefreshCw className={`w-4 h-4 text-brand-teal ${isCheckingStatus ? 'animate-spin' : ''}`} />
+                  <span>{isCheckingStatus ? 'Memeriksa Status...' : 'Cek Status Pembayaran Terkini'}</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
-
       </div>
     </div>
   );

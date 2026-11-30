@@ -225,10 +225,10 @@ export const InteractivePickupMap: React.FC<InteractivePickupMapProps> = ({
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
       {/* Top Map Action Bar */}
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-slate-500 font-medium">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="type-helper text-slate-500">
           Geser pin pada peta untuk menyesuaikan titik penjemputan persis di depan rumah Anda
         </span>
 
@@ -237,7 +237,7 @@ export const InteractivePickupMap: React.FC<InteractivePickupMapProps> = ({
           type="button"
           onClick={handleGetLiveLocation}
           disabled={isLocating}
-          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-brand-teal bg-brand-mint hover:bg-brand-teal hover:text-white border border-brand-teal/30 rounded-lg shadow-2xs transition-all cursor-pointer disabled:opacity-50 shrink-0"
+          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 font-display text-xs font-bold text-brand-teal bg-brand-mint hover:bg-brand-teal hover:text-white border border-brand-teal/30 rounded-lg shadow-2xs transition-all cursor-pointer disabled:opacity-50 shrink-0"
         >
           {isLocating ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-teal" />
@@ -249,7 +249,7 @@ export const InteractivePickupMap: React.FC<InteractivePickupMapProps> = ({
       </div>
 
       {geoError && (
-        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800 flex items-center gap-2">
+        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 type-helper text-amber-800 flex items-center gap-2">
           <Navigation className="w-3.5 h-3.5 text-amber-600 shrink-0" />
           <span>{geoError}</span>
         </div>
@@ -260,13 +260,13 @@ export const InteractivePickupMap: React.FC<InteractivePickupMapProps> = ({
         <div ref={mapContainerRef} className="w-full h-full" />
 
         {/* Floating helper overlay */}
-        <div className="absolute top-2 left-2 z-1000 bg-white/95 backdrop-blur-xs px-2.5 py-1 rounded-md border border-slate-200 shadow-xs text-[10px] text-slate-600 flex items-center gap-1.5 font-medium pointer-events-none">
+        <div className="absolute top-2 left-2 z-1000 bg-white/95 backdrop-blur-xs px-2.5 py-1 rounded-md border border-slate-200 shadow-xs font-sans text-xs text-slate-600 flex items-center gap-1.5 font-medium pointer-events-none">
           <span className="w-2 h-2 rounded-full bg-brand-lime animate-pulse" />
           <span>Klik atau drag pin untuk mengubah posisi</span>
         </div>
 
         {isGeocoding && (
-          <div className="absolute bottom-2 right-2 z-1000 bg-brand-primary/90 text-white px-2.5 py-1 rounded-md text-[10px] flex items-center gap-1.5 shadow-md">
+          <div className="absolute bottom-2 right-2 z-1000 bg-brand-primary/90 text-white px-2.5 py-1 rounded-md font-sans text-xs flex items-center gap-1.5 shadow-md">
             <Loader2 className="w-3 h-3 animate-spin text-brand-lime" />
             <span>Memperbarui alamat...</span>
           </div>
@@ -274,14 +274,14 @@ export const InteractivePickupMap: React.FC<InteractivePickupMapProps> = ({
       </div>
 
       {/* Alamat Terpilih dari Peta */}
-      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-        <div className="flex items-center justify-between text-slate-500 mb-1">
-          <span className="font-semibold text-brand-teal">Alamat Terpilih dari Titik Peta:</span>
-          <span className="font-mono text-[10px] text-slate-400">
+      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-slate-500 mb-1">
+          <span className="type-caption font-semibold text-brand-teal">Alamat Terpilih dari Titik Peta</span>
+          <span className="font-sans text-xs text-slate-500 num-tabular">
             {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
           </span>
         </div>
-        <p className="font-bold text-brand-primary text-xs sm:text-sm leading-snug">
+        <p className="font-display font-semibold text-brand-primary text-sm leading-snug">
           {addressDisplay || 'Belum ada titik yang dipilih'}
         </p>
       </div>

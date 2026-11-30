@@ -85,40 +85,40 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Logo className="h-11 xs:h-12 sm:h-14 lg:h-16" showSubtitle={true} />
           </button>
 
-          {/* Desktop Navigation: Menu Krusial Saja */}
-          <nav className="hidden lg:flex items-center gap-7">
+          {/* Desktop Navigation: Menu Krusial Saja — Manrope 600, 14-15px */}
+          <nav className="hidden lg:flex items-center gap-8">
             <button
               onClick={() => scrollToSection('pricing-section')}
-              className="text-sm font-bold text-slate-700 hover:text-brand-teal transition-colors cursor-pointer py-2"
+              className="type-nav text-slate-700 hover:text-brand-teal transition-colors cursor-pointer py-2 whitespace-nowrap"
             >
               Paket &amp; Tarif
             </button>
             <button
               onClick={() => scrollToSection('about-section')}
-              className="text-sm font-bold text-slate-700 hover:text-brand-teal transition-colors cursor-pointer py-2"
+              className="type-nav text-slate-700 hover:text-brand-teal transition-colors cursor-pointer py-2 whitespace-nowrap"
             >
               Tentang Kami
             </button>
           </nav>
 
-          {/* Right Action Buttons: Desktop & Laptop (1024px+) */}
-          <div className="hidden lg:flex items-center gap-2.5">
+          {/* Right Action Buttons: Desktop & Laptop (1024px+) — Manrope 700, 14-15px */}
+          <div className="hidden lg:flex items-center gap-3">
             {/* Cek Booking Button */}
             <button
               onClick={onOpenTracker}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-700 hover:text-brand-teal hover:bg-brand-mint rounded-xl border border-slate-200 transition-colors cursor-pointer min-h-[44px]"
+              className="inline-flex items-center gap-2 px-4 py-2.5 type-btn-sm text-slate-700 hover:text-brand-teal hover:bg-brand-mint rounded-xl border border-slate-200 transition-colors cursor-pointer min-h-[44px] whitespace-nowrap"
               title="Lacak status booking dan info supir/kendaraan"
             >
-              <Search className="w-4 h-4 text-brand-teal" />
+              <Search className="w-4 h-4 text-brand-teal shrink-0" />
               <span>Cek Booking</span>
             </button>
 
             {/* Primary Action: Pesan Rental */}
             <button
               onClick={onOpenRental}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-black text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm transition-all cursor-pointer min-h-[44px]"
+              className="inline-flex items-center gap-2 px-5 py-2.5 type-btn-sm text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm transition-all cursor-pointer min-h-[44px] whitespace-nowrap"
             >
-              <Car className="w-4 h-4 text-brand-lime" />
+              <Car className="w-4 h-4 text-brand-lime shrink-0" />
               <span>Pesan Rental</span>
             </button>
           </div>
@@ -128,20 +128,20 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Quick Cek Booking on Mobile & Tablet */}
             <button
               onClick={onOpenTracker}
-              className="inline-flex items-center justify-center p-2.5 text-slate-700 hover:text-brand-teal hover:bg-brand-mint rounded-lg text-xs font-bold min-h-[44px] min-w-[44px] cursor-pointer"
+              className="inline-flex items-center justify-center p-2.5 sm:px-3.5 text-slate-700 hover:text-brand-teal hover:bg-brand-mint rounded-lg type-btn-sm min-h-[44px] min-w-[44px] cursor-pointer whitespace-nowrap"
               title="Cek Status Booking"
               aria-label="Cek status booking"
             >
-              <Search className="w-5 h-5 text-brand-teal" />
+              <Search className="w-5 h-5 text-brand-teal shrink-0" />
               <span className="hidden sm:inline ml-1.5">Cek Booking</span>
             </button>
 
             {/* Quick Pesan Rental on Tablet */}
             <button
               onClick={onOpenRental}
-              className="hidden md:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-black text-white bg-brand-teal hover:bg-brand-teal-hover rounded-lg shadow-xs min-h-[44px] cursor-pointer"
+              className="hidden md:inline-flex items-center gap-1.5 px-4 py-2 type-btn-sm text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs min-h-[44px] cursor-pointer whitespace-nowrap"
             >
-              <Car className="w-4 h-4 text-brand-lime" />
+              <Car className="w-4 h-4 text-brand-lime shrink-0" />
               <span>Pesan Rental</span>
             </button>
 
@@ -184,18 +184,18 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
             </div>
 
-            {/* Menu Krusial Mobile */}
+            {/* Menu Krusial Mobile — Manrope 600 */}
             <div className="flex flex-col space-y-1">
               <button
                 onClick={() => scrollToSection('pricing-section')}
-                className="text-left px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center cursor-pointer"
+                className="text-left px-3 py-2.5 type-nav text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center cursor-pointer"
               >
                 Paket &amp; Tarif
               </button>
 
               <button
                 onClick={() => scrollToSection('about-section')}
-                className="text-left px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center cursor-pointer"
+                className="text-left px-3 py-2.5 type-nav text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center cursor-pointer"
               >
                 Tentang Kami
               </button>
@@ -205,23 +205,23 @@ export const Navbar: React.FC<NavbarProps> = ({
                   setMobileMenuOpen(false);
                   onOpenTracker();
                 }}
-                className="text-left px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center gap-2 cursor-pointer"
+                className="text-left px-3 py-2.5 type-nav text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center gap-2 cursor-pointer"
               >
-                <Search className="w-4 h-4 text-brand-teal" />
+                <Search className="w-4 h-4 text-brand-teal shrink-0" />
                 <span>Cek Booking</span>
               </button>
             </div>
 
-            {/* Action Button Prioritas Mobile */}
+            {/* Action Button Prioritas Mobile — Manrope 700 */}
             <div className="pt-2 flex flex-col gap-2">
               <button
                 onClick={() => {
                   setMobileMenuOpen(false);
                   onOpenRental();
                 }}
-                className="w-full py-3 px-4 text-center font-bold text-sm text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs min-h-[44px] flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full py-3.5 px-4 text-center type-btn text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs min-h-[48px] flex items-center justify-center gap-2 cursor-pointer"
               >
-                <Car className="w-4 h-4 text-brand-lime" />
+                <Car className="w-4 h-4 text-brand-lime shrink-0" />
                 <span>Pesan Rental</span>
               </button>
             </div>

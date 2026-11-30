@@ -29,15 +29,24 @@ export default function App() {
   
   // Payment Gateway Modal
   const [paymentBookingNumber, setPaymentBookingNumber] = useState<string | null>(null);
+  const [returnedFromGateway, setReturnedFromGateway] = useState<boolean>(false);
 
   // Customer Service Widget (Ana)
   const [isCsOpen, setIsCsOpen] = useState(false);
 
-  // Sync route from URL path or hash
+  // Sync route from URL path, query params (?booking=...&payment=return), or hash
   useEffect(() => {
     const checkPath = () => {
       const path = window.location.pathname;
       const hash = window.location.hash.replace('#', '');
+      const params = new URLSearchParams(window.location.search);
+      const queryBooking = params.get('booking') || params.get('referenceCode');
+      const paymentParam = params.get('payment');
+
+      if (queryBooking) {
+        setPaymentBookingNumber(queryBooking.trim().toUpperCase());
+        setReturnedFromGateway(Boolean(paymentParam));
+      }
 
       if (path === '/admin' || hash === 'admin') {
         setCurrentPage('admin');
@@ -51,7 +60,10 @@ export default function App() {
         setCurrentPage('seo-sidoarjo');
       } else if (path.startsWith('/payment/')) {
         const bNum = path.replace('/payment/', '');
-        if (bNum) setPaymentBookingNumber(bNum);
+        if (bNum) {
+          setPaymentBookingNumber(bNum);
+          setReturnedFromGateway(Boolean(paymentParam));
+        }
       }
     };
 
@@ -128,7 +140,11 @@ export default function App() {
         <PaymentModal
           isOpen={Boolean(paymentBookingNumber)}
           bookingNumber={paymentBookingNumber}
-          onClose={() => setPaymentBookingNumber(null)}
+          returnedFromGateway={returnedFromGateway}
+          onClose={() => {
+            setPaymentBookingNumber(null);
+            setReturnedFromGateway(false);
+          }}
           onPaymentSuccess={handlePaymentSuccess}
         />
 
@@ -136,6 +152,10 @@ export default function App() {
           isOpen={isTrackerOpen}
           initialCode={trackerCode}
           onClose={() => setIsTrackerOpen(false)}
+          onOpenPayment={(bNum) => {
+            setReturnedFromGateway(false);
+            setPaymentBookingNumber(bNum);
+          }}
         />
 
         <CustomerServiceWidget
@@ -175,13 +195,21 @@ export default function App() {
         <PaymentModal
           isOpen={Boolean(paymentBookingNumber)}
           bookingNumber={paymentBookingNumber}
-          onClose={() => setPaymentBookingNumber(null)}
+          returnedFromGateway={returnedFromGateway}
+          onClose={() => {
+            setPaymentBookingNumber(null);
+            setReturnedFromGateway(false);
+          }}
           onPaymentSuccess={handlePaymentSuccess}
         />
         <BookingTrackerModal
           isOpen={isTrackerOpen}
           initialCode={trackerCode}
           onClose={() => setIsTrackerOpen(false)}
+          onOpenPayment={(bNum) => {
+            setReturnedFromGateway(false);
+            setPaymentBookingNumber(bNum);
+          }}
         />
 
         <CustomerServiceWidget
@@ -241,7 +269,11 @@ export default function App() {
       <PaymentModal
         isOpen={Boolean(paymentBookingNumber)}
         bookingNumber={paymentBookingNumber}
-        onClose={() => setPaymentBookingNumber(null)}
+        returnedFromGateway={returnedFromGateway}
+        onClose={() => {
+          setPaymentBookingNumber(null);
+          setReturnedFromGateway(false);
+        }}
         onPaymentSuccess={handlePaymentSuccess}
       />
 
@@ -249,6 +281,10 @@ export default function App() {
         isOpen={isTrackerOpen}
         initialCode={trackerCode}
         onClose={() => setIsTrackerOpen(false)}
+        onOpenPayment={(bNum) => {
+          setReturnedFromGateway(false);
+          setPaymentBookingNumber(bNum);
+        }}
       />
 
       <CustomerServiceWidget

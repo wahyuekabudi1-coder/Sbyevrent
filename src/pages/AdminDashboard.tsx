@@ -2,10 +2,10 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   ShieldCheck, TrendingUp, Car, Calendar, FileText, Settings,
   ArrowLeft, RefreshCw, Download, CheckCircle2,
-  FileImage, Loader2, KeyRound, ExternalLink, Search,
+  Loader2, KeyRound, ExternalLink, Search,
   AlertCircle, ChevronRight, ChevronLeft, Bell, Trash2, Edit3,
-  UserCheck, MapPin, Eye, Check, X, Phone, DollarSign,
-  MessageSquare, Star
+  UserCheck, Check, X, CreditCard, Database,
+  MessageSquare, Star, XCircle
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { Logo } from '../components/Logo';
@@ -30,14 +30,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
   const [showNotificationDropdown, setShowNotificationDropdown] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
 
-  // Data Analitik & QRIS Toko
+  // Data Analitik & Status Payment Gateway ArtoPay
   const [stats, setStats] = useState<any>(null);
   const [reportData, setReportData] = useState<any>(null);
   const [isLoadingAnalytics, setIsLoadingAnalytics] = useState(false);
-  const [adminQrisUrl, setAdminQrisUrl] = useState<string>('/assets/qris-official.jpeg');
-  const [isUploadingQris, setIsUploadingQris] = useState<boolean>(false);
-  const [qrisSuccessMsg, setQrisSuccessMsg] = useState<string | null>(null);
-  const qrisFileInputRef = useRef<HTMLInputElement>(null);
+  const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [cancellingBookingId, setCancellingBookingId] = useState<string | null>(null);
 
   // Data Mobil (CRUD Lengkap: Tambah, Edit, Hapus, Kurangi)
   const [vehicles, setVehicles] = useState<any[]>([]);
@@ -67,6 +65,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
   const [isLoadingBookings, setIsLoadingBookings] = useState(false);
   const [bookingSearch, setBookingSearch] = useState('');
   const [bookingFilterCity, setBookingFilterCity] = useState('');
+  const [bookingFilterPaymentStatus, setBookingFilterPaymentStatus] = useState('');
 
   // Detail & Dispatch Driver Terintegrasi untuk Pesanan Terpilih (Inline Halaman)
   const [selectedBookingDetail, setSelectedBookingDetail] = useState<any | null>(null);
@@ -125,20 +124,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
     }
   }, [isAuthenticated, activeTab]);
 
+  const showNotice = (type: 'success' | 'error', text: string) => {
+    setActionNotice({ type, text });
+    setTimeout(() => {
+      setActionNotice(prev => (prev?.text === text ? null : prev));
+    }, 4500);
+  };
+
   // Loaders
   const loadAnalytics = async () => {
     setIsLoadingAnalytics(true);
     try {
-      const [s, rep, sett] = await Promise.all([
+      const [s, rep] = await Promise.all([
         api.getAdminOverview(adminPin),
         api.getAdminReports(adminPin).catch(() => null),
-        api.getSettings().catch(() => null)
       ]);
       setStats(s);
       setReportData(rep);
-      if (sett?.qris_image_url) {
-        setAdminQrisUrl(sett.qris_image_url);
-      }
     } catch (e) {
       console.error(e);
     } finally {
@@ -163,7 +165,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
     try {
       const data = await api.getAdminBookings(adminPin, {
         search: bookingSearch,
-        city: bookingFilterCity
+        city: bookingFilterCity,
+        paymentStatus: bookingFilterPaymentStatus,
       });
       setBookings(data);
     } catch (e) {
@@ -218,37 +221,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
     }
   };
 
-  // Upload QRIS Toko
-  const handleAdminQrisFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (!file.type.startsWith('image/')) {
-      alert('File harus berupa gambar (JPG, PNG, WebP).');
-      return;
-    }
-
-    if (file.size > 5 * 1024 * 1024) {
-      alert('Ukuran file maksimal 5MB.');
-      return;
-    }
-
-    setIsUploadingQris(true);
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const base64 = reader.result as string;
-        await api.uploadQrisImage(base64);
-        setAdminQrisUrl(base64);
-        setQrisSuccessMsg('QRIS resmi PT Sawah Jaya Trans berhasil diperbarui!');
-        setTimeout(() => setQrisSuccessMsg(null), 4000);
-      } catch (err: any) {
-        alert(err.message || 'Gagal menyimpan QRIS.');
-      } finally {
-        setIsUploadingQris(false);
+  // Batalkan Booking oleh Admin (Melepas jadwal & membatalkan link ArtoPay bila belum bayar)
+  const handleCancelBooking = async (booking: any) => {
+    setCancellingBookingId(booking.id);
+    try {
+      await api.cancelAdminBooking(adminPin, booking.id, 'Dibatalkan oleh Admin melalui Dashboard');
+      showNotice('success', `Booking ${booking.booking_number} berhasil dibatalkan.`);
+      if (selectedBookingDetail?.id === booking.id) {
+        setSelectedBookingDetail(null);
       }
-    };
-    reader.readAsDataURL(file);
+      await loadBookings();
+      await loadAnalytics();
+    } catch (err: any) {
+      showNotice('error', err.message || 'Gagal membatalkan booking.');
+    } finally {
+      setCancellingBookingId(null);
+    }
   };
 
   // CRUD Mobil (Tambah, Edit, Hapus)
@@ -290,21 +278,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
       }
       setShowVehicleForm(false);
       setEditingVehicleId(null);
+      showNotice('success', editingVehicleId ? 'Data armada berhasil diperbarui.' : 'Unit armada baru berhasil didaftarkan.');
       loadVehicles();
     } catch (err: any) {
-      alert(err.message || 'Gagal menyimpan unit mobil');
+      showNotice('error', err.message || 'Gagal menyimpan unit mobil.');
     }
   };
 
   const handleDeleteVehicle = async (veh: any) => {
-    if (!window.confirm(`Yakin ingin menghapus unit mobil ${veh.model} (${veh.code} - ${veh.plate_number})?`)) {
-      return;
-    }
     try {
       await api.deleteAdminVehicle(adminPin, veh.id);
+      showNotice('success', `Unit ${veh.plate_number} berhasil diperbarui/dihapus.`);
       loadVehicles();
     } catch (err: any) {
-      alert(err.message || 'Gagal menghapus unit mobil');
+      showNotice('error', err.message || 'Gagal menghapus unit mobil.');
     }
   };
 
@@ -316,7 +303,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
       });
       loadVehicles();
     } catch (err: any) {
-      alert(err.message || 'Gagal mengubah status');
+      showNotice('error', err.message || 'Gagal mengubah status perawatan.');
     }
   };
 
@@ -325,43 +312,62 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
     try {
       await api.updatePricing(adminPin, id, editPriceValue);
       setEditPriceId(null);
+      showNotice('success', 'Tarif sewa berhasil diperbarui.');
       loadPricing();
     } catch (err: any) {
-      alert(err.message || 'Gagal menyimpan tarif');
+      showNotice('error', err.message || 'Gagal menyimpan tarif.');
     }
   };
 
-  // Export CSV
+  // Export CSV (dengan kolom ArtoPay)
   const handleExportCSV = () => {
     if (!bookings.length) return;
-    const headers = ['Nomor Booking', 'Layanan', 'Kota', 'Tanggal', 'Pelanggan', 'WhatsApp', 'Total', 'Status Pembayaran', 'Status Booking'];
+    const headers = [
+      'Nomor Booking',
+      'Layanan',
+      'Kota',
+      'Tanggal',
+      'Pelanggan',
+      'WhatsApp',
+      'Total',
+      'Provider',
+      'ID Transaksi ArtoPay',
+      'Metode Pembayaran',
+      'Status Pembayaran',
+      'Status Webhook',
+      'Waktu Bayar',
+      'Status Booking'
+    ];
     const rows = bookings.map(b => [
       b.booking_number,
       b.service_type,
       b.city,
       b.booking_date,
-      `"${b.customer_name}"`,
+      `"${String(b.customer_name || '').replace(/"/g, '""')}"`,
       b.customer_phone,
       b.total_amount,
+      b.payment_provider || 'artopay',
+      b.provider_transaction_id || '-',
+      `"${String(b.payment_method || '-').replace(/"/g, '""')}"`,
       b.payment_status,
+      b.webhook_status || 'waiting',
+      b.payment_paid_at || b.paid_at || '-',
       b.booking_status
     ]);
     const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Laporan_Booking_SJT_${new Date().toISOString().split('T')[0]}.csv`);
+    link.setAttribute('download', `Laporan_ArtoPay_SJT_${new Date().toISOString().split('T')[0]}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
-  // List Order Baru yang Menunggu Verifikasi
+  // List Order yang Menunggu Pembayaran (Pending)
   const pendingBookings = useMemo(() => {
     return bookings.filter(
-      b => b.payment_status === 'waiting_verification' || 
-           (b.proof_image_url && b.booking_status !== 'confirmed') ||
-           b.booking_status === 'pending'
+      b => b.payment_status === 'pending' || b.payment_status === 'waiting_verification'
     );
   }, [bookings]);
 
@@ -495,14 +501,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
         <header className="h-16 border-b border-slate-800 px-6 flex items-center justify-between bg-slate-900/60">
           <div className="flex items-center gap-3">
             <Logo className="h-10" showSubtitle={false} lightMode={true} />
-            <span className="text-xs font-mono font-bold text-slate-400 border-l border-slate-700 pl-3">
+            <span className="type-caption font-semibold text-slate-400 border-l border-slate-700 pl-3">
               Konsol Pengelola Resmi
             </span>
           </div>
           <button
             type="button"
             onClick={onBackHome}
-            className="inline-flex items-center gap-2 text-xs font-semibold text-slate-400 hover:text-white py-2 px-3 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 type-btn-sm text-slate-400 hover:text-white py-2 px-3 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Kembali ke Website Utama</span>
@@ -512,18 +518,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
         <div className="flex-1 flex flex-col lg:flex-row">
           <div className="lg:w-3/5 p-8 sm:p-12 lg:p-16 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-slate-800 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950">
             <div className="space-y-6 max-w-xl">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-brand-primary border border-brand-teal/40 text-brand-lime text-xs font-mono font-bold">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-brand-primary border border-brand-teal/40 text-brand-lime type-caption font-semibold uppercase tracking-wider">
                 <ShieldCheck className="w-3.5 h-3.5 text-brand-lime" />
-                <span>PT SAWAH JAYA TRANS · SURABAYA EV RENT</span>
+                <span>PT Sawah Jaya Trans · Surabaya EV Rent</span>
               </div>
-              <h1 className="text-2xl sm:text-4xl font-extrabold text-white leading-tight tracking-tight">
+              <h1 className="type-h2 font-extrabold text-white">
                 Konsol Operasional &amp; Manajemen Pemesanan Mobil Listrik
               </h1>
-              <p className="text-sm text-slate-400 leading-relaxed">
-                Akses terpusat untuk memantau analitik pendapatan, ketersediaan unit mobil listrik VinFast VF e34, kalender booking harian, verifikasi transaksi transfer bank/QRIS, serta pengaturan tarif operasional Surabaya &amp; Sidoarjo.
+              <p className="type-body text-slate-400">
+                Akses terpusat untuk memantau analitik pendapatan terverifikasi ArtoPay, ketersediaan unit mobil listrik VinFast VF e34, kalender booking harian, status transaksi &amp; webhook otomatis, serta pengaturan tarif operasional Surabaya &amp; Sidoarjo.
               </p>
             </div>
-            <div className="pt-8 text-xs text-slate-500 font-mono">
+            <div className="pt-8 type-caption text-slate-500 num-tabular">
               Sistem Terverifikasi · Enkripsi TLS 256-Bit
             </div>
           </div>
@@ -531,15 +537,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
           <div className="lg:w-2/5 p-8 sm:p-12 lg:p-16 flex items-center justify-center bg-slate-900/50">
             <div className="w-full max-w-sm space-y-6">
               <div>
-                <h2 className="text-xl font-bold text-white tracking-tight">Otentikasi Pengelola</h2>
-                <p className="text-xs text-slate-400 mt-1">Masukkan PIN keamanan untuk membuka akses administrasi</p>
+                <h2 className="type-h3 text-white">Otentikasi Pengelola</h2>
+                <p className="type-body-sm text-slate-400 mt-1">Masukkan PIN keamanan untuk membuka akses administrasi</p>
               </div>
 
               <form onSubmit={handleLogin} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-300 mb-1.5 flex items-center justify-between">
+                  <label className="type-label text-slate-300 mb-1.5 flex items-center justify-between">
                     <span>PIN Keamanan Admin</span>
-                    <span className="text-[10px] text-slate-500 font-mono">Default: admin2026</span>
+                    <span className="type-helper text-slate-500 num-tabular">Default: admin2026</span>
                   </label>
                   <div className="relative">
                     <input
@@ -548,12 +554,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                       value={adminPin}
                       onChange={e => setAdminPin(e.target.value)}
                       placeholder="admin2026"
-                      className="w-full px-3.5 py-3 text-sm rounded-xl border border-slate-700 bg-slate-950 text-white font-mono tracking-wider focus:outline-none focus:border-brand-teal"
+                      className="w-full px-3.5 py-3 type-input rounded-xl border border-slate-700 bg-slate-950 text-white num-tabular tracking-wider focus:outline-none focus:border-brand-teal"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPin(!showPin)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-white"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 font-display text-xs font-semibold text-slate-400 hover:text-white"
                     >
                       {showPin ? 'Sembunyikan' : 'Tampilkan'}
                     </button>
@@ -561,7 +567,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                 </div>
 
                 {authError && (
-                  <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-800 text-rose-300 text-xs flex items-start gap-2">
+                  <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-800 text-rose-300 type-body-sm flex items-start gap-2">
                     <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                     <span>{authError}</span>
                   </div>
@@ -570,7 +576,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                 <button
                   type="submit"
                   disabled={isLoggingIn}
-                  className="w-full py-3 px-4 font-bold text-xs sm:text-sm text-slate-950 bg-brand-lime hover:bg-brand-lime/90 rounded-xl transition-all shadow-md cursor-pointer flex items-center justify-center gap-2 min-h-[46px]"
+                  className="w-full py-3 px-4 type-btn text-slate-950 bg-brand-lime hover:bg-brand-lime/90 rounded-xl transition-all shadow-md cursor-pointer flex items-center justify-center gap-2 min-h-[46px]"
                 >
                   {isLoggingIn ? <Loader2 className="w-4 h-4 animate-spin text-slate-950" /> : <KeyRound className="w-4 h-4 text-slate-950" />}
                   <span>Buka Konsol Pengelola</span>
@@ -625,7 +631,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
             >
               <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
               {pendingBookings.length > 0 && (
-                <span className="absolute top-1 right-1 w-4 h-4 bg-rose-500 text-white text-[9px] font-black rounded-full flex items-center justify-center animate-pulse">
+                <span className="absolute top-1 right-1 w-4 h-4 bg-rose-500 text-white font-display text-[10px] font-extrabold num-tabular rounded-full flex items-center justify-center animate-pulse">
                   {pendingBookings.length}
                 </span>
               )}
@@ -635,7 +641,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
             {showNotificationDropdown && (
               <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-slate-950 border border-slate-700 rounded-2xl shadow-2xl p-4 z-50 space-y-3">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <span className="font-display text-sm font-bold text-white flex items-center gap-1.5 num-tabular">
                     <Bell className="w-3.5 h-3.5 text-brand-lime" />
                     <span>Notifikasi Order Masuk ({pendingBookings.length})</span>
                   </span>
@@ -650,7 +656,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
 
                 <div className="max-h-72 overflow-y-auto space-y-2">
                   {pendingBookings.length === 0 ? (
-                    <div className="p-4 text-center text-xs text-slate-500">
+                    <div className="p-4 text-center type-body-sm text-slate-500">
                       Tidak ada pesanan baru yang menunggu tindakan saat ini.
                     </div>
                   ) : (
@@ -664,20 +670,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                         }}
                         className="p-3 rounded-xl bg-slate-900 hover:bg-slate-800/80 border border-slate-800 cursor-pointer transition-colors space-y-1"
                       >
-                        <div className="flex justify-between items-start">
-                          <span className="font-bold text-xs text-white truncate">{b.customer_name}</span>
-                          <span className="text-[10px] font-mono font-bold text-brand-lime">
+                        <div className="flex justify-between items-start gap-2">
+                          <span className="font-display font-bold text-sm text-white truncate">{b.customer_name}</span>
+                          <span className="font-display text-xs font-bold text-brand-lime num-tabular shrink-0">
                             Rp{b.total_amount?.toLocaleString('id-ID')}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-400">
+                        <div className="type-helper text-slate-400 num-tabular">
                           {b.vehicle_model || 'VinFast'} · {b.booking_date} ({b.booking_time} WIB)
                         </div>
-                        <div className="flex items-center justify-between pt-1 text-[10px]">
-                          <span className="text-amber-400 font-semibold">
-                            {b.proof_image_url ? 'Bukti transfer sudah diunggah' : 'Menunggu verifikasi'}
+                        <div className="flex items-center justify-between pt-1 text-xs">
+                          <span className="text-amber-400 font-medium">
+                            Menunggu Pembayaran ArtoPay
                           </span>
-                          <span className="text-brand-teal font-bold hover:underline">Lihat Order →</span>
+                          <span className="font-display text-brand-teal font-bold hover:underline">Lihat Order →</span>
                         </div>
                       </div>
                     ))
@@ -690,7 +696,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
           <button
             type="button"
             onClick={() => setIsAuthenticated(false)}
-            className="px-3 py-1.5 text-xs text-rose-300 hover:text-white hover:bg-rose-950/70 border border-rose-900/50 rounded-lg transition-colors font-semibold cursor-pointer"
+            className="px-3 py-1.5 font-display text-xs font-bold text-rose-300 hover:text-white hover:bg-rose-950/70 border border-rose-900/50 rounded-lg transition-colors cursor-pointer"
           >
             Kunci &amp; Keluar
           </button>
@@ -710,7 +716,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                 setActiveTab(item.id as any);
                 setSelectedBookingDetail(null);
               }}
-              className={`shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer min-h-[38px] ${
+              className={`shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg font-display text-xs font-semibold transition-all cursor-pointer min-h-[38px] ${
                 isActive
                   ? 'bg-brand-primary text-brand-lime border border-brand-teal/50 shadow-sm'
                   : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
@@ -719,7 +725,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
               <Icon className="w-3.5 h-3.5" />
               <span>{item.label}</span>
               {item.badge ? (
-                <span className="ml-1 px-1.5 py-0.2 text-[9px] font-black rounded bg-amber-400 text-slate-950">
+                <span className="ml-1 px-1.5 py-0.2 font-display text-[10px] font-extrabold num-tabular rounded bg-amber-400 text-slate-950">
                   {item.badge}
                 </span>
               ) : null}
@@ -733,7 +739,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
         {/* Desktop Sidebar di Samping (240px) */}
         <aside className="hidden lg:flex w-60 bg-slate-950 border-r border-slate-800 p-4 flex-col justify-between shrink-0">
           <div className="space-y-6">
-            <div className="text-[10px] font-mono uppercase tracking-widest text-slate-400 px-3 pb-2 border-b border-slate-800/80">
+            <div className="type-caption uppercase tracking-widest text-slate-400 px-3 pb-2 border-b border-slate-800/80">
               Menu Pengelola
             </div>
 
@@ -749,7 +755,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                       setActiveTab(item.id as any);
                       setSelectedBookingDetail(null);
                     }}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold text-left transition-all cursor-pointer ${
+                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl font-display text-sm font-semibold text-left transition-all cursor-pointer ${
                       isActive
                         ? 'bg-slate-800 text-white font-bold border border-slate-700'
                         : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/80'
@@ -760,7 +766,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                       <span>{item.label}</span>
                     </div>
                     {item.badge ? (
-                      <span className="px-1.5 py-0.5 text-[9px] font-black rounded bg-amber-400 text-slate-950 font-mono">
+                      <span className="px-1.5 py-0.5 font-display text-[10px] font-extrabold num-tabular rounded bg-amber-400 text-slate-950">
                         {item.badge}
                       </span>
                     ) : null}
@@ -770,15 +776,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
             </div>
           </div>
 
-          <div className="pt-4 border-t border-slate-800 text-[11px] text-slate-400 space-y-1 font-mono">
-            <div className="font-bold text-slate-300 font-sans">PT Sawah Jaya Trans</div>
-            <div className="text-[10px]">Rek: 0113528246</div>
-            <div className="text-[10px] text-slate-500">Surabaya &amp; Sidoarjo</div>
+          <div className="pt-4 border-t border-slate-800 type-caption text-slate-400 space-y-1">
+            <div className="font-display font-bold text-slate-200">PT Sawah Jaya Trans</div>
+            <div className="text-brand-lime font-semibold">Payment: ArtoPay Link</div>
+            <div className="text-slate-500">Surabaya &amp; Sidoarjo</div>
           </div>
         </aside>
 
         {/* Content Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto max-w-full">
+          {actionNotice && (
+            <div
+              className={`mb-5 max-w-6xl p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 ${
+                actionNotice.type === 'success'
+                  ? 'bg-emerald-950/80 border-emerald-700 text-emerald-200'
+                  : 'bg-rose-950/80 border-rose-700 text-rose-200'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                {actionNotice.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                )}
+                <span>{actionNotice.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActionNotice(null)}
+                className="text-slate-400 hover:text-white p-1 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {/* ========================================================================= */}
           {/* MENU 1: ANALITIK (MENGGANTIKAN OVERVIEW & LAPORAN) */}
           {/* ========================================================================= */}
@@ -806,154 +837,202 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
 
               {stats && (
                 <>
-                  {/* KPI Strip */}
+                  {/* KPI Strip Utama */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800">
-                      <span className="text-[11px] font-medium text-slate-400 block">Total Omset Terverifikasi</span>
-                      <span className="text-xl sm:text-2xl font-extrabold text-white mt-1 block font-mono tabular-nums">
-                        Rp{stats.totalRevenue?.toLocaleString('id-ID')}
+                      <span className="type-caption text-slate-400 block">Pendapatan Terverifikasi</span>
+                      <span className="font-display text-2xl font-extrabold text-brand-lime mt-1 block num-tabular tracking-tight">
+                        Rp{(stats.paymentMetrics?.verifiedRevenue ?? stats.totalRevenue ?? 0).toLocaleString('id-ID')}
                       </span>
-                      <div className="text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-800 flex justify-between font-mono">
-                        <span>Rental EV: Rp{stats.rentalRevenue?.toLocaleString('id-ID')}</span>
+                      <div className="type-helper text-slate-400 mt-2 pt-2 border-t border-slate-800 flex justify-between num-tabular">
+                        <span>Rental: Rp{(stats.rentalRevenue ?? 0).toLocaleString('id-ID')}</span>
+                        <span>Taksi: Rp{(stats.taxiRevenue ?? 0).toLocaleString('id-ID')}</span>
                       </div>
                     </div>
 
                     <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800">
-                      <span className="text-[11px] font-medium text-slate-400 block">Total Pesanan Terdaftar</span>
-                      <span className="text-xl sm:text-2xl font-extrabold text-white mt-1 block font-mono tabular-nums">
-                        {stats.totalBookings} Pemesanan
+                      <span className="type-caption text-slate-400 block">Total Transaksi &amp; Status</span>
+                      <span className="font-display text-2xl font-extrabold text-white mt-1 block num-tabular tracking-tight">
+                        {stats.paymentMetrics?.totalTransactions ?? stats.totalBookings ?? 0} Transaksi
                       </span>
-                      <div className="text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-800 flex justify-between">
-                        <span>Hari Ini: {stats.todayBookings}</span>
-                        <span>·</span>
-                        <span>Besok: {stats.tomorrowBookings}</span>
+                      <div className="type-helper text-slate-400 mt-2 pt-2 border-t border-slate-800 flex flex-wrap justify-between gap-1 num-tabular">
+                        <span className="text-emerald-400 font-semibold">Lunas: {stats.paymentMetrics?.paid ?? 0}</span>
+                        <span className="text-amber-400">Pending: {stats.paymentMetrics?.pending ?? 0}</span>
                       </div>
                     </div>
 
                     <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800">
-                      <span className="text-[11px] font-medium text-slate-400 block">Kesiapan Mobil Listrik</span>
-                      <span className="text-xl sm:text-2xl font-extrabold text-brand-lime mt-1 block font-mono tabular-nums">
+                      <span className="type-caption text-slate-400 block">Gagal &amp; Kedaluwarsa</span>
+                      <span className="font-display text-2xl font-extrabold text-white mt-1 block num-tabular tracking-tight">
+                        {(stats.paymentMetrics?.failed ?? 0) + (stats.paymentMetrics?.expired ?? 0)} Transaksi
+                      </span>
+                      <div className="type-helper text-slate-400 mt-2 pt-2 border-t border-slate-800 flex justify-between num-tabular">
+                        <span className="text-rose-400">Failed: {stats.paymentMetrics?.failed ?? 0}</span>
+                        <span className="text-slate-300">Expired: {stats.paymentMetrics?.expired ?? 0}</span>
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800">
+                      <span className="type-caption text-slate-400 block">Kesiapan Mobil Listrik</span>
+                      <span className="font-display text-2xl font-extrabold text-white mt-1 block num-tabular tracking-tight">
                         {stats.totalFleet} Unit EV
                       </span>
-                      <div className="text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-800 flex justify-between">
+                      <div className="type-helper text-slate-400 mt-2 pt-2 border-t border-slate-800 flex justify-between num-tabular">
                         <span className="text-emerald-400 font-semibold">{stats.availableFleetNow} Siap Jalan</span>
                         <span>·</span>
                         <span className="text-amber-400">{stats.maintenanceFleet} Perawatan</span>
                       </div>
                     </div>
+                  </div>
 
-                    <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800">
-                      <span className="text-[11px] font-medium text-slate-400 block">Kapasitas Harian Terjaga</span>
-                      <span className="text-xl sm:text-2xl font-extrabold text-white mt-1 block font-mono tabular-nums">
-                        {stats.availableFleetNow ?? stats.totalFleet} Mobil / Hari
-                      </span>
-                      <div className="text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-800">
-                        <span>1 Mobil = 1 Sewa Per Tanggal</span>
-                      </div>
+                  {/* Ringkasan Status Pembayaran Detail */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+                      <span className="text-[11px] text-slate-400 block">Total Transaksi</span>
+                      <strong className="font-display text-xl font-bold text-white num-tabular">
+                        {stats.paymentMetrics?.totalTransactions ?? 0}
+                      </strong>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-slate-950 border border-amber-500/30">
+                      <span className="text-[11px] text-amber-400 block">Pending</span>
+                      <strong className="font-display text-xl font-bold text-amber-300 num-tabular">
+                        {stats.paymentMetrics?.pending ?? 0}
+                      </strong>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-slate-950 border border-emerald-500/30">
+                      <span className="text-[11px] text-emerald-400 block">Paid (Lunas)</span>
+                      <strong className="font-display text-xl font-bold text-emerald-300 num-tabular">
+                        {stats.paymentMetrics?.paid ?? 0}
+                      </strong>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-slate-950 border border-rose-500/30">
+                      <span className="text-[11px] text-rose-400 block">Failed</span>
+                      <strong className="font-display text-xl font-bold text-rose-300 num-tabular">
+                        {stats.paymentMetrics?.failed ?? 0}
+                      </strong>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-700">
+                      <span className="text-[11px] text-slate-400 block">Expired</span>
+                      <strong className="font-display text-xl font-bold text-slate-200 num-tabular">
+                        {stats.paymentMetrics?.expired ?? 0}
+                      </strong>
                     </div>
                   </div>
 
-                  {/* Analisis Performa Model Mobil & Wilayah */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    {/* Model Mobil */}
-                    <div className="bg-slate-950 p-5 rounded-2xl border border-slate-800 space-y-4">
-                      <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center justify-between">
-                        <span>Armada Resmi Mobil Listrik</span>
-                        <span className="text-[10px] text-brand-lime font-mono">100% VinFast EV</span>
-                      </h2>
-                      <div className="space-y-3">
-                        <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
-                          <div className="flex justify-between font-bold text-sm text-white">
-                            <span>VinFast VF e34</span>
-                            <span className="text-brand-teal font-mono">Spacious Mid-SUV</span>
-                          </div>
-                          <p className="text-xs text-slate-400">
-                            SUV listrik berkapasitas luas dengan kenyamanan ekstra untuk perjalanan bisnis, delegasi, dan rombongan keluarga di Surabaya &amp; Sidoarjo.
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Wilayah Operasional */}
-                    <div className="bg-slate-950 p-5 rounded-2xl border border-slate-800 space-y-4">
-                      <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                        Distribusi Wilayah Layanan
-                      </h2>
-                      <div className="space-y-3">
-                        <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 flex justify-between items-center text-xs">
-                          <div>
-                            <strong className="block text-white text-sm">Surabaya</strong>
-                            <span className="text-slate-400">Pusat Bisnis &amp; Urban</span>
-                          </div>
-                          <span className="font-mono font-bold text-brand-lime">Layanan 24 Jam</span>
-                        </div>
-                        <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 flex justify-between items-center text-xs">
-                          <div>
-                            <strong className="block text-white text-sm">Sidoarjo</strong>
-                            <span className="text-slate-400">Area Residensial &amp; Industri</span>
-                          </div>
-                          <span className="font-mono font-bold text-brand-lime">Layanan 24 Jam</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Pengaturan QRIS Toko Resmi */}
+                  {/* Status Integrasi ArtoPay Payment Link & Audit Webhook */}
                   <div className="bg-slate-950 rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-800 gap-2">
                       <div>
-                        <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
-                          <span className="bg-rose-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded font-mono">
-                            QRIS
-                          </span>
-                          <span>Pengaturan QRIS Resmi PT Sawah Jaya Trans</span>
+                        <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                          <CreditCard className="w-4 h-4 text-brand-lime" />
+                          <span>Integrasi Otomatis ArtoPay Payment Link</span>
                         </h2>
-                        <p className="text-xs text-slate-400 mt-0.5">
-                          Terkoneksi langsung ke rekening resmi 0113528246 tanpa perantara payment gateway luar.
+                        <p className="type-body-sm text-slate-400 mt-0.5">
+                          Pembayaran diverifikasi otomatis melalui HMAC-SHA256 webhook ArtoPay tanpa upload bukti manual.
                         </p>
                       </div>
-                      {qrisSuccessMsg && (
-                        <span className="text-xs font-bold text-emerald-400 bg-emerald-950/70 border border-emerald-800 px-3 py-1.5 rounded-lg flex items-center gap-1.5">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                          <span>{qrisSuccessMsg}</span>
+                      <span
+                        className={`px-3 py-1 rounded-lg font-display text-xs font-bold border self-start sm:self-auto ${
+                          stats.gatewayStatus?.ready
+                            ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700'
+                            : 'bg-amber-950/70 text-amber-300 border-amber-700'
+                        }`}
+                      >
+                        {stats.gatewayStatus?.ready
+                          ? `Aktif (${stats.gatewayStatus.env?.toUpperCase()})`
+                          : 'Kredensial ARTOPAY_SECRET_KEY Belum Diisi'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                      <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
+                        <span className="text-slate-400 block">Mode &amp; Base URL ArtoPay</span>
+                        <strong className="font-display text-white block uppercase">
+                          {stats.gatewayStatus?.env || 'sandbox'}
+                        </strong>
+                        <span className="font-mono text-[11px] text-slate-400 break-all">
+                          {stats.gatewayStatus?.baseUrl || 'https://api-sandbox.arto-pay.com'}
                         </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row items-center sm:items-start gap-6">
-                      <div className="w-40 h-40 shrink-0 bg-white rounded-xl p-2 flex items-center justify-center border-2 border-slate-700 shadow-md">
-                        <img
-                          src={adminQrisUrl}
-                          alt="QRIS Toko"
-                          className="max-w-full max-h-full object-contain rounded"
-                        />
                       </div>
 
-                      <div className="flex-1 space-y-3 text-xs text-slate-300">
-                        <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
-                          <strong className="block font-bold text-white mb-1">Verifikasi Kode Unik Otomatis</strong>
-                          <p className="text-[11px] text-slate-400 leading-relaxed">
-                            Setiap pemesanan otomatis menambahkan kode unik acak (maksimal Rp200) untuk mempermudah pencocokan mutasi rekening Anda secara manual.
-                          </p>
+                      <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
+                        <span className="text-slate-400 block">Webhook Endpoint Resmi</span>
+                        <strong className="font-mono text-brand-lime block">
+                          POST /api/webhooks/artopay
+                        </strong>
+                        <span className="text-[11px] text-slate-400">
+                          Signature: HMAC-SHA256 (X-Signature)
+                        </span>
+                      </div>
+
+                      <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
+                        <span className="text-slate-400 flex items-center gap-1">
+                          <Database className="w-3.5 h-3.5 text-brand-teal" />
+                          <span>Penyimpanan Database</span>
+                        </span>
+                        <strong className="font-display text-white block">
+                          {stats.databaseMode === 'turso-libsql'
+                            ? 'Turso / LibSQL (Persisten)'
+                            : stats.databaseMode === 'local-sqlite'
+                            ? 'SQLite Lokal (./data/sjtrans.db)'
+                            : 'SQLite Sementara (/tmp)'}
+                        </strong>
+                        <span className="text-[11px] text-slate-400">
+                          {stats.persistentDatabase
+                            ? 'Data tersimpan permanen'
+                            : 'Isi TURSO_DATABASE_URL untuk Vercel'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Log Callback Webhook Terkini */}
+                    {Array.isArray(stats.recentCallbacks) && stats.recentCallbacks.length > 0 && (
+                      <div className="pt-2 space-y-2">
+                        <h3 className="font-display text-xs font-bold uppercase tracking-wider text-slate-300">
+                          Audit Log Callback Webhook Terkini
+                        </h3>
+                        <div className="overflow-x-auto rounded-xl border border-slate-800">
+                          <table className="w-full text-left text-xs text-slate-300 min-w-[600px]">
+                            <thead className="bg-slate-900 text-slate-400">
+                              <tr>
+                                <th className="p-2.5">Waktu</th>
+                                <th className="p-2.5">No. Booking</th>
+                                <th className="p-2.5">Status Event</th>
+                                <th className="p-2.5">Signature</th>
+                                <th className="p-2.5">Hasil Proses</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/70 num-tabular">
+                              {stats.recentCallbacks.slice(0, 8).map((cb: any) => (
+                                <tr key={cb.id}>
+                                  <td className="p-2.5 text-slate-400">
+                                    {cb.received_at ? new Date(cb.received_at).toLocaleString('id-ID') : '-'}
+                                  </td>
+                                  <td className="p-2.5 font-display font-bold text-white">
+                                    {cb.booking_number || '-'}
+                                  </td>
+                                  <td className="p-2.5">{cb.event_status || '-'}</td>
+                                  <td className="p-2.5">
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                        cb.signature_valid
+                                          ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                                          : 'bg-rose-950 text-rose-300 border border-rose-800'
+                                      }`}
+                                    >
+                                      {cb.signature_valid ? 'VALID' : 'INVALID'}
+                                    </span>
+                                  </td>
+                                  <td className="p-2.5 font-mono text-[11px] text-slate-300">
+                                    {cb.processing_status}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
                         </div>
-                        <input
-                          ref={qrisFileInputRef}
-                          type="file"
-                          accept="image/*"
-                          onChange={handleAdminQrisFile}
-                          className="hidden"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => qrisFileInputRef.current?.click()}
-                          disabled={isUploadingQris}
-                          className="px-4 py-2.5 rounded-xl bg-brand-primary text-brand-lime border border-brand-teal hover:bg-brand-primary/80 font-bold text-xs flex items-center gap-2 cursor-pointer transition-colors"
-                        >
-                          {isUploadingQris ? <Loader2 className="w-4 h-4 animate-spin text-brand-lime" /> : <RefreshCw className="w-4 h-4" />}
-                          <span>Unggah / Ganti Gambar QRIS Baru</span>
-                        </button>
                       </div>
-                    </div>
+                    )}
                   </div>
                 </>
               )}
@@ -1025,23 +1104,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                     </div>
 
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-300 block mb-1">Nomor Polisi *</label>
+                      <label className="type-caption text-slate-300 block mb-1">Nomor Polisi *</label>
                       <input
                         type="text"
                         required
                         placeholder="L 1826 EV"
                         value={vehicleFormData.plateNumber}
                         onChange={e => setVehicleFormData({ ...vehicleFormData, plateNumber: e.target.value })}
-                        className="w-full px-3 py-2 text-xs rounded-xl border border-slate-700 bg-slate-900 text-white font-mono min-h-[40px]"
+                        className="w-full px-3 py-2 text-sm rounded-xl border border-slate-700 bg-slate-900 text-white num-tabular min-h-[40px]"
                       />
                     </div>
 
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-300 block mb-1">Kota Layanan *</label>
+                      <label className="type-caption text-slate-300 block mb-1">Kota Layanan *</label>
                       <select
                         value={vehicleFormData.city}
                         onChange={e => setVehicleFormData({ ...vehicleFormData, city: e.target.value as any })}
-                        className="w-full px-3 py-2 text-xs rounded-xl border border-slate-700 bg-slate-900 text-white min-h-[40px]"
+                        className="w-full px-3 py-2 text-sm rounded-xl border border-slate-700 bg-slate-900 text-white min-h-[40px]"
                       >
                         <option value="Surabaya">Surabaya</option>
                         <option value="Sidoarjo">Sidoarjo</option>
@@ -1053,13 +1132,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                     <button
                       type="button"
                       onClick={() => setShowVehicleForm(false)}
-                      className="px-4 py-2 text-xs font-semibold text-slate-400 hover:text-white min-h-[38px] cursor-pointer"
+                      className="px-4 py-2 type-btn-sm text-slate-400 hover:text-white min-h-[38px] cursor-pointer"
                     >
                       Batal
                     </button>
                     <button
                       type="submit"
-                      className="px-4 py-2 text-xs font-bold text-slate-950 bg-brand-lime hover:bg-brand-lime/90 rounded-xl min-h-[38px] cursor-pointer"
+                      className="px-4 py-2 type-btn-sm text-slate-950 bg-brand-lime hover:bg-brand-lime/90 rounded-xl min-h-[38px] cursor-pointer"
                     >
                       {editingVehicleId ? 'Simpan Perubahan' : 'Daftarkan Mobil'}
                     </button>
@@ -1069,8 +1148,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
 
               {/* Tabel Daftar Mobil dengan Fitur Edit & Hapus Lengkap */}
               <div className="bg-slate-950 rounded-2xl border border-slate-800 overflow-x-auto">
-                <table className="w-full text-left text-xs text-slate-300 min-w-[750px]">
-                  <thead className="bg-slate-900/90 border-b border-slate-800 text-slate-400 font-bold">
+                <table className="w-full text-left type-body-sm text-slate-300 min-w-[750px]">
+                  <thead className="bg-slate-900/90 border-b border-slate-800 text-slate-400 font-semibold">
                     <tr>
                       <th className="p-3.5">Kode Unit</th>
                       <th className="p-3.5">Jenis Model Mobil</th>
@@ -1080,19 +1159,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                       <th className="p-3.5 text-right">Aksi Kelola</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/60 font-mono">
+                  <tbody className="divide-y divide-slate-800/60 num-tabular">
                     {vehicles.map(v => (
                       <tr key={v.id} className="hover:bg-slate-900/40">
-                        <td className="p-3.5 font-bold text-white">{v.code}</td>
-                        <td className="p-3.5 font-sans">
-                          <span className="font-bold text-brand-teal">
+                        <td className="p-3.5 font-display font-bold text-white">{v.code}</td>
+                        <td className="p-3.5">
+                          <span className="font-display font-bold text-brand-teal">
                             {v.model}
                           </span>
                         </td>
-                        <td className="p-3.5 font-bold text-white">{v.plate_number}</td>
-                        <td className="p-3.5 font-sans">{v.city}</td>
-                        <td className="p-3.5 font-sans">
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        <td className="p-3.5 font-display font-bold text-white">{v.plate_number}</td>
+                        <td className="p-3.5">{v.city}</td>
+                        <td className="p-3.5">
+                          <span className={`px-2 py-0.5 rounded font-sans text-xs font-semibold ${
                             v.in_maintenance ? 'bg-amber-950 text-amber-300 border border-amber-800' : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
                           }`}>
                             {v.in_maintenance ? 'Perawatan / Bengkel' : 'Aktif / Siaga'}
@@ -1162,7 +1241,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                     <ChevronLeft className="w-4 h-4" />
                   </button>
 
-                  <span className="font-bold text-sm text-white px-3 font-mono">
+                  <span className="font-display font-bold text-sm text-white px-3 num-tabular">
                     {monthNames[calendarMonth]} {calendarYear}
                   </span>
 
@@ -1178,7 +1257,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                   <button
                     type="button"
                     onClick={handleJumpToday}
-                    className="ml-2 px-3 py-1.5 rounded-xl bg-brand-primary text-brand-lime border border-brand-teal hover:bg-brand-primary/80 text-xs font-bold cursor-pointer"
+                    className="ml-2 px-3 py-1.5 rounded-xl bg-brand-primary text-brand-lime border border-brand-teal hover:bg-brand-primary/80 font-display text-xs font-bold cursor-pointer"
                   >
                     Hari Ini
                   </button>
@@ -1186,26 +1265,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
               </div>
 
               {/* Legenda Indikator */}
-              <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between text-xs text-slate-400 gap-3">
+              <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between type-caption text-slate-400 gap-3">
                 <div className="flex flex-wrap items-center gap-4">
                   <div className="flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-full bg-cyan-400" />
                     <span>VinFast VF e34</span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 num-tabular">
                     <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
                     <span>Penuh ({dailyCapacity}/{dailyCapacity} Unit)</span>
                   </div>
                 </div>
-                <div className="font-mono text-[11px] text-slate-400">
-                  Total Kapasitas: <strong>{dailyCapacity} Unit EV Per Hari</strong>
+                <div className="num-tabular text-slate-400">
+                  Total Kapasitas: <strong className="font-display text-slate-200">{dailyCapacity} Unit EV Per Hari</strong>
                 </div>
               </div>
 
               {/* Grid Kalender Bulanan */}
               <div className="bg-slate-950 rounded-2xl border border-slate-800 p-3 sm:p-5">
                 {/* Header Hari (Senin - Minggu) */}
-                <div className="grid grid-cols-7 gap-1.5 sm:gap-2 text-center text-xs font-bold text-slate-400 pb-2 border-b border-slate-800">
+                <div className="grid grid-cols-7 gap-1.5 sm:gap-2 text-center font-display text-xs font-bold text-slate-400 pb-2 border-b border-slate-800">
                   <span>Senin</span>
                   <span>Selasa</span>
                   <span>Rabu</span>
@@ -1238,16 +1317,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                         }`}
                       >
                         <div className="flex items-center justify-between">
-                          <span className={`text-xs font-bold font-mono ${
+                          <span className={`font-display text-xs font-bold num-tabular ${
                             cell.isToday
-                              ? 'w-5 h-5 rounded-full bg-brand-lime text-slate-950 flex items-center justify-center font-black'
-                              : isSelected ? 'text-brand-lime font-black' : 'text-slate-300'
+                              ? 'w-5 h-5 rounded-full bg-brand-lime text-slate-950 flex items-center justify-center font-extrabold'
+                              : isSelected ? 'text-brand-lime font-extrabold' : 'text-slate-300'
                           }`}>
                             {cell.dateNumber}
                           </span>
 
                           {cell.totalBooked > 0 && (
-                            <span className={`text-[9px] font-mono font-bold px-1 py-0.2 rounded ${
+                            <span className={`font-display text-[10px] font-bold num-tabular px-1 py-0.2 rounded ${
                               isFullyBooked ? 'bg-rose-950 text-rose-300 border border-rose-800' : 'bg-slate-800 text-slate-300'
                             }`}>
                               {cell.totalBooked}/{dailyCapacity}
@@ -1258,11 +1337,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                         {/* Rincian Mobil Terisi */}
                         <div className="space-y-1 mt-1">
                           {cell.totalBooked === 0 ? (
-                            <span className="text-[9px] text-slate-500 block truncate">{dailyCapacity} Kosong</span>
+                            <span className="text-[10px] text-slate-500 block truncate num-tabular">{dailyCapacity} Kosong</span>
                           ) : (
                             <>
                               {cell.vfe34Count > 0 && (
-                                <div className="text-[9px] font-bold text-cyan-400 bg-slate-950/80 px-1 py-0.5 rounded truncate border border-cyan-800/40">
+                                <div className="text-[10px] font-semibold text-cyan-400 bg-slate-950/80 px-1 py-0.5 rounded truncate border border-cyan-800/40 num-tabular">
                                   e34: {cell.vfe34Count}
                                 </div>
                               )}
@@ -1279,21 +1358,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
               <div className="p-5 rounded-2xl bg-slate-950 border border-slate-800 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-800 gap-2">
                   <div>
-                    <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                    <h2 className="font-display text-base font-bold text-white flex items-center gap-2 num-tabular">
                       <Calendar className="w-4 h-4 text-brand-lime" />
                       <span>Rincian Tanggal: {selectedCalendarDate}</span>
                     </h2>
-                    <p className="text-xs text-slate-400 mt-0.5">
+                    <p className="type-body-sm text-slate-400 mt-0.5 num-tabular">
                       {selectedDateBookings.length} dari {dailyCapacity} unit mobil telah terpesan pada tanggal ini
                     </p>
                   </div>
-                  <div className="text-xs font-mono text-slate-300">
-                    Sisa Unit Tersedia: <strong className="text-brand-lime">{Math.max(0, dailyCapacity - selectedDateBookings.length)} Unit</strong>
+                  <div className="type-body-sm text-slate-300 num-tabular">
+                    Sisa Unit Tersedia: <strong className="font-display text-brand-lime">{Math.max(0, dailyCapacity - selectedDateBookings.length)} Unit</strong>
                   </div>
                 </div>
 
                 {selectedDateBookings.length === 0 ? (
-                  <div className="p-8 text-center text-xs text-slate-500">
+                  <div className="p-8 text-center type-body-sm text-slate-500">
                     Belum ada penyewaan pada tanggal ini. Seluruh {dailyCapacity} armada VinFast VF e34 dalam posisi siap jalan.
                   </div>
                 ) : (
@@ -1303,9 +1382,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                         key={b.id}
                         className="p-3.5 rounded-xl bg-slate-900 border border-slate-800 space-y-2 text-xs"
                       >
-                        <div className="flex justify-between items-start">
-                          <span className="font-mono font-bold text-white">{b.booking_number}</span>
-                          <span className={`px-2 py-0.5 rounded text-[9px] font-bold ${
+                        <div className="flex justify-between items-start gap-2">
+                          <span className="font-display font-bold text-white num-tabular">{b.booking_number}</span>
+                          <span className={`px-2 py-0.5 rounded font-sans text-[10px] font-semibold ${
                             b.booking_status === 'confirmed' || b.payment_status === 'paid'
                               ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
                               : 'bg-amber-950 text-amber-300 border border-amber-800'
@@ -1314,12 +1393,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                           </span>
                         </div>
                         <div>
-                          <strong className="text-slate-100 block text-sm">{b.customer_name}</strong>
-                          <span className="text-[11px] font-mono text-brand-lime">{b.customer_phone}</span>
+                          <strong className="font-display text-slate-100 block text-sm">{b.customer_name}</strong>
+                          <span className="type-caption text-brand-lime num-tabular">{b.customer_phone}</span>
                         </div>
-                        <div className="text-slate-400 text-[11px] pt-1 border-t border-slate-800/80">
+                        <div className="text-slate-400 type-helper pt-1 border-t border-slate-800/80 num-tabular">
                           <span>{b.vehicle_model} · Mulai {b.booking_time} WIB</span>
-                          <strong className="block text-white font-mono mt-0.5">
+                          <strong className="block font-display text-sm text-white mt-0.5">
                             Rp{b.total_amount?.toLocaleString('id-ID')}
                           </strong>
                         </div>
@@ -1330,7 +1409,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                               setSelectedBookingDetail(b);
                               setActiveTab('bookings');
                             }}
-                            className="text-[10px] text-brand-lime font-bold hover:underline"
+                            className="font-display text-xs text-brand-lime font-bold hover:underline"
                           >
                             Buka Detail &amp; Dispatch →
                           </button>
@@ -1351,10 +1430,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
                 <div>
                   <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                    Data Pemesanan &amp; Verifikasi Transaksi
+                    Data Pemesanan &amp; Transaksi ArtoPay
                   </h1>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Data pesanan masuk, konfirmasi pembayaran manual admin, follow-up WhatsApp, dan detail tugas driver
+                    Status pembayaran terverifikasi otomatis oleh webhook ArtoPay, follow-up WhatsApp, dan penugasan driver
                   </p>
                 </div>
                 <button
@@ -1388,26 +1467,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
 
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
                     {/* Kolom 1: Informasi Pelanggan & Booking */}
-                    <div className="space-y-3 p-4 rounded-xl bg-slate-900 border border-slate-800 text-xs">
-                      <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block pb-1 border-b border-slate-800">
+                    <div className="space-y-3 p-4 rounded-xl bg-slate-900 border border-slate-800 type-body-sm">
+                      <span className="type-caption uppercase tracking-wider text-slate-400 block pb-1 border-b border-slate-800">
                         Data Pelanggan &amp; Rute
                       </span>
                       <div className="space-y-2">
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Nama Lengkap:</span>
-                          <strong className="text-white text-sm">{selectedBookingDetail.customer_name}</strong>
+                          <span className="text-slate-400 block text-xs">Nama Lengkap</span>
+                          <strong className="font-display text-white text-sm">{selectedBookingDetail.customer_name}</strong>
                         </div>
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Nomor WhatsApp:</span>
-                          <span className="font-mono text-brand-lime font-bold">{selectedBookingDetail.customer_phone}</span>
+                          <span className="text-slate-400 block text-xs">Nomor WhatsApp</span>
+                          <span className="font-display text-brand-lime font-bold num-tabular">{selectedBookingDetail.customer_phone}</span>
                         </div>
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Alamat Penjemputan:</span>
+                          <span className="text-slate-400 block text-xs">Alamat Penjemputan</span>
                           <span className="text-slate-200 leading-relaxed block">{selectedBookingDetail.pickup_address}</span>
                         </div>
                         {selectedBookingDetail.notes && (
                           <div>
-                            <span className="text-slate-400 block text-[10px]">Keterangan / Patokan:</span>
+                            <span className="text-slate-400 block text-xs">Keterangan / Patokan</span>
                             <span className="text-slate-300 italic">{selectedBookingDetail.notes}</span>
                           </div>
                         )}
@@ -1415,96 +1494,110 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                     </div>
 
                     {/* Kolom 2: Dispatch Driver H-1 (Sesuai Permintaan Poin 8) */}
-                    <div className="space-y-3 p-4 rounded-xl bg-slate-900 border border-slate-800 text-xs">
-                      <span className="text-[10px] font-mono uppercase tracking-wider text-brand-lime block pb-1 border-b border-slate-800 flex items-center justify-between">
+                    <div className="space-y-3 p-4 rounded-xl bg-slate-900 border border-slate-800 type-body-sm">
+                      <span className="type-caption uppercase tracking-wider text-brand-lime pb-1 border-b border-slate-800 flex items-center justify-between">
                         <span>Dispatcher Driver (H-1)</span>
                         <UserCheck className="w-3.5 h-3.5 text-brand-lime" />
                       </span>
                       <div className="space-y-2">
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Driver Bertugas:</span>
-                          <strong className="text-white">
+                          <span className="text-slate-400 block text-xs">Driver Bertugas</span>
+                          <strong className="font-display text-white">
                             {selectedBookingDetail.assigned_driver_name || 'Driver Siaga Surabaya EV Rent'}
                           </strong>
                         </div>
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Armada Kendaraan:</span>
-                          <span className="font-mono text-slate-200">
+                          <span className="text-slate-400 block text-xs">Armada Kendaraan</span>
+                          <span className="text-slate-200 num-tabular">
                             {selectedBookingDetail.vehicle_model || 'VinFast VF e34'} ({selectedBookingDetail.plate_number || 'L 1855 EV'})
                           </span>
                         </div>
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Jadwal Penjemputan:</span>
-                          <span className="text-slate-200 font-mono">
+                          <span className="text-slate-400 block text-xs">Jadwal Penjemputan</span>
+                          <span className="text-slate-200 num-tabular">
                             {selectedBookingDetail.booking_date} · {selectedBookingDetail.booking_time} WIB
                           </span>
                         </div>
                         <div className="pt-2 border-t border-slate-800">
-                          <span className="text-slate-400 block text-[10px] mb-1">Status Kesiapan Pengemudi:</span>
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-800">
+                          <span className="text-slate-400 block text-xs mb-1">Status Kesiapan Pengemudi</span>
+                          <span className="px-2 py-0.5 rounded font-sans text-xs font-semibold bg-emerald-950 text-emerald-300 border border-emerald-800">
                             ✓ Siap Bertugas &amp; Telah Dijadwalkan
                           </span>
                         </div>
                       </div>
                     </div>
 
-                    {/* Kolom 3: Bukti Transfer & Konfirmasi */}
-                    <div className="space-y-3 p-4 rounded-xl bg-slate-900 border border-slate-800 text-xs">
-                      <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block pb-1 border-b border-slate-800">
-                        Tagihan &amp; Bukti Transfer
+                    {/* Kolom 3: Status Pembayaran ArtoPay & Webhook */}
+                    <div className="space-y-3 p-4 rounded-xl bg-slate-900 border border-slate-800 type-body-sm">
+                      <span className="type-caption uppercase tracking-wider text-slate-400 block pb-1 border-b border-slate-800">
+                        Detail Transaksi ArtoPay
                       </span>
                       <div className="flex justify-between items-center text-sm">
-                        <span className="text-slate-400">Total Tagihan:</span>
-                        <span className="font-mono font-bold text-brand-lime">
+                        <span className="text-slate-400">Total Tagihan</span>
+                        <span className="font-display font-extrabold text-brand-lime num-tabular text-base">
                           Rp{selectedBookingDetail.total_amount?.toLocaleString('id-ID')}
                         </span>
                       </div>
-                      {selectedBookingDetail.unique_code && (
-                        <div className="text-[11px] text-slate-400 font-mono">
-                          Termasuk kode unik transfer: +Rp{selectedBookingDetail.unique_code}
-                        </div>
-                      )}
 
-                      {selectedBookingDetail.proof_image_url ? (
-                        <div className="space-y-2 pt-2">
-                          <span className="text-[10px] text-slate-400 block">Foto Bukti Transfer:</span>
-                          <div className="bg-slate-950 p-1.5 rounded-lg border border-slate-800 max-h-48 overflow-auto flex items-center justify-center">
-                            <img
-                              src={selectedBookingDetail.proof_image_url}
-                              alt="Bukti Transfer"
-                              className="max-h-44 object-contain rounded"
-                            />
-                          </div>
+                      <div className="space-y-1.5 text-xs pt-1 border-t border-slate-800/80">
+                        <div className="flex justify-between gap-2">
+                          <span className="text-slate-400">Provider</span>
+                          <span className="font-semibold text-white uppercase">
+                            {selectedBookingDetail.payment_provider || 'artopay'}
+                          </span>
                         </div>
-                      ) : (
-                        <div className="p-3 bg-slate-950 rounded-lg text-slate-500 italic text-[11px]">
-                          Pelanggan belum mengunggah foto bukti transfer.
+                        <div className="flex justify-between gap-2">
+                          <span className="text-slate-400">ID Transaksi ArtoPay</span>
+                          <span className="font-mono text-[11px] text-slate-200 text-right break-all">
+                            {selectedBookingDetail.provider_transaction_id || '-'}
+                          </span>
                         </div>
-                      )}
+                        <div className="flex justify-between gap-2">
+                          <span className="text-slate-400">Metode Bayar</span>
+                          <span className="font-semibold text-slate-200 text-right">
+                            {selectedBookingDetail.payment_method || '-'}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-slate-400">Waktu Bayar</span>
+                          <span className="text-slate-200 num-tabular text-right">
+                            {selectedBookingDetail.payment_paid_at || selectedBookingDetail.paid_at
+                              ? new Date(selectedBookingDetail.payment_paid_at || selectedBookingDetail.paid_at).toLocaleString('id-ID')
+                              : '-'}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-slate-400">Status Webhook</span>
+                          <span className="font-mono text-[11px] text-brand-lime uppercase">
+                            {selectedBookingDetail.webhook_status || 'waiting'}
+                          </span>
+                        </div>
+                      </div>
 
-                      <div className="pt-2 space-y-2">
-                        {selectedBookingDetail.booking_status !== 'confirmed' && (
+                      <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-400 leading-relaxed">
+                        Status <strong className="text-emerald-400">LUNAS</strong> ditetapkan otomatis setelah webhook ArtoPay terverifikasi (admin tidak dapat menandai lunas secara manual).
+                      </div>
+
+                      <div className="pt-1 space-y-2">
+                        {selectedBookingDetail.booking_status !== 'cancelled' && selectedBookingDetail.payment_status !== 'paid' && (
                           <button
                             type="button"
-                            onClick={async () => {
-                              try {
-                                await api.confirmAdminBookingPayment(adminPin, selectedBookingDetail.id);
-                                setSelectedBookingDetail(null);
-                                loadBookings();
-                              } catch (err: any) {
-                                alert(err.message || 'Gagal konfirmasi');
-                              }
-                            }}
-                            className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                            disabled={cancellingBookingId === selectedBookingDetail.id}
+                            onClick={() => handleCancelBooking(selectedBookingDetail)}
+                            className="w-full py-2.5 rounded-xl bg-rose-950/80 hover:bg-rose-700 text-rose-200 hover:text-white border border-rose-800 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
                           >
-                            <CheckCircle2 className="w-4 h-4" />
-                            <span>Konfirmasi Pembayaran Manual</span>
+                            {cancellingBookingId === selectedBookingDetail.id ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <XCircle className="w-4 h-4" />
+                            )}
+                            <span>Batalkan Pesanan &amp; Lepas Unit</span>
                           </button>
                         )}
 
                         <a
                           href={`https://wa.me/${(selectedBookingDetail.customer_phone || '').replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
-                            `Halo Kak ${selectedBookingDetail.customer_name}, pesanan No. Booking ${selectedBookingDetail.booking_number} mobil ${selectedBookingDetail.vehicle_model} tanggal ${selectedBookingDetail.booking_date} sebesar Rp${selectedBookingDetail.total_amount?.toLocaleString('id-ID')} telah dikonfirmasi OK oleh Admin Surabaya EV Rent. Terima kasih!`
+                            `Halo Kak ${selectedBookingDetail.customer_name}, kami dari Surabaya EV Rent terkait pesanan No. Booking ${selectedBookingDetail.booking_number} (${selectedBookingDetail.booking_date}).`
                           )}`}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -1525,7 +1618,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                   <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
-                    placeholder="Cari No. Booking / Nama Pelanggan..."
+                    placeholder="Cari No. Booking / Nama / ID Transaksi ArtoPay..."
                     value={bookingSearch}
                     onChange={e => setBookingSearch(e.target.value)}
                     className="w-full pl-9 pr-3.5 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white min-h-[40px] focus:outline-none focus:border-brand-teal"
@@ -1540,6 +1633,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                   <option value="Surabaya">Surabaya</option>
                   <option value="Sidoarjo">Sidoarjo</option>
                 </select>
+                <select
+                  value={bookingFilterPaymentStatus}
+                  onChange={e => setBookingFilterPaymentStatus(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white min-h-[40px]"
+                >
+                  <option value="">Semua Status Bayar</option>
+                  <option value="paid">Lunas (Paid)</option>
+                  <option value="pending">Pending</option>
+                  <option value="failed">Failed</option>
+                  <option value="expired">Expired</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
                 <button
                   type="button"
                   onClick={loadBookings}
@@ -1551,72 +1656,90 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
 
               {/* Tabel Pemesanan Lengkap */}
               <div className="bg-slate-950 rounded-2xl border border-slate-800 overflow-x-auto">
-                <table className="w-full text-left text-xs text-slate-300 min-w-[880px]">
+                <table className="w-full text-left text-xs text-slate-300 min-w-[960px]">
                   <thead className="bg-slate-900/90 border-b border-slate-800 text-slate-400 font-bold">
                     <tr>
                       <th className="p-3.5">No. Booking</th>
                       <th className="p-3.5">Layanan &amp; Kota</th>
                       <th className="p-3.5">Pelanggan</th>
                       <th className="p-3.5">Jadwal</th>
-                      <th className="p-3.5">Kode Unik</th>
-                      <th className="p-3.5">Bukti Bayar</th>
+                      <th className="p-3.5">ArtoPay Tx ID &amp; Metode</th>
                       <th className="p-3.5">Total Tagihan</th>
-                      <th className="p-3.5">Status Pembayaran</th>
+                      <th className="p-3.5">Status &amp; Webhook</th>
                       <th className="p-3.5 text-right">Aksi Admin</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
                     {bookings.map(b => {
-                      const isConfirmed = b.booking_status === 'confirmed' || Boolean(b.admin_confirmed_at);
+                      const isPaid = b.payment_status === 'paid';
+                      const isFailed = b.payment_status === 'failed';
+                      const isExpired = b.payment_status === 'expired';
+                      const isCancelled = b.booking_status === 'cancelled' || b.payment_status === 'cancelled';
                       const waLink = `https://wa.me/${(b.customer_phone || '').replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
-                        `Halo Kak ${b.customer_name}, pesanan rental mobil listrik Anda dengan No. Booking ${b.booking_number} sebesar Rp${b.total_amount?.toLocaleString('id-ID')} telah diverifikasi oleh Admin Surabaya EV Rent. Terima kasih!`
+                        `Halo Kak ${b.customer_name}, kami dari Surabaya EV Rent terkait pesanan No. Booking ${b.booking_number} tanggal ${b.booking_date}.`
                       )}`;
 
                       return (
                         <tr key={b.id} className="hover:bg-slate-900/40">
-                          <td className="p-3.5 font-mono font-bold text-white">{b.booking_number}</td>
-                          <td className="p-3.5 capitalize">{b.service_type} ({b.city})</td>
                           <td className="p-3.5">
-                            <strong className="text-white block truncate">{b.customer_name}</strong>
-                            <span className="text-[10px] text-slate-400 font-mono">{b.customer_phone}</span>
+                            <span className="font-display font-bold text-white num-tabular block">
+                              {b.booking_number}
+                            </span>
+                            <span className="text-[10px] text-slate-500 uppercase">
+                              {b.payment_provider || 'artopay'}
+                            </span>
                           </td>
-                          <td className="p-3.5 font-mono text-[11px]">
+                          <td className="p-3.5 capitalize">
+                            {b.service_type} ({b.city})
+                          </td>
+                          <td className="p-3.5">
+                            <strong className="font-display text-white block truncate">{b.customer_name}</strong>
+                            <span className="type-helper text-slate-400 num-tabular">{b.customer_phone}</span>
+                          </td>
+                          <td className="p-3.5 num-tabular text-xs">
                             <span>{b.booking_date}</span>
                             <span className="text-slate-400 block">{b.booking_time} WIB</span>
                           </td>
-                          <td className="p-3.5 font-mono text-brand-lime font-bold">
-                            {b.unique_code ? `+Rp${b.unique_code}` : '-'}
-                          </td>
                           <td className="p-3.5">
-                            {b.proof_image_url ? (
-                              <button
-                                type="button"
-                                onClick={() => setSelectedBookingDetail(b)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 border border-slate-700 cursor-pointer transition-colors"
-                              >
-                                <Eye className="w-3.5 h-3.5 text-brand-lime" />
-                                <span>Lihat Bukti</span>
-                              </button>
-                            ) : (
-                              <span className="text-[10px] text-slate-500 italic">Tanpa Bukti</span>
+                            <span className="font-mono text-[11px] text-slate-200 block max-w-[165px] truncate" title={b.provider_transaction_id || '-'}>
+                              {b.provider_transaction_id || '-'}
+                            </span>
+                            <span className="text-[11px] text-slate-400 block">
+                              {b.payment_method || 'Belum dibayar'}
+                            </span>
+                            {(b.payment_paid_at || b.paid_at) && (
+                              <span className="text-[10px] text-emerald-400 num-tabular block">
+                                {new Date(b.payment_paid_at || b.paid_at).toLocaleString('id-ID')}
+                              </span>
                             )}
                           </td>
-                          <td className="p-3.5 font-mono font-bold text-white">
+                          <td className="p-3.5 font-display font-bold text-white num-tabular">
                             Rp{b.total_amount?.toLocaleString('id-ID')}
                           </td>
-                          <td className="p-3.5">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              isConfirmed
-                                ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                                : b.proof_image_url || b.payment_status === 'waiting_verification'
-                                ? 'bg-amber-950 text-amber-300 border border-amber-800'
-                                : 'bg-slate-800 text-slate-300'
-                            }`}>
-                              {isConfirmed
-                                ? 'Lunas (Terkonfirmasi)'
-                                : b.proof_image_url || b.payment_status === 'waiting_verification'
-                                ? 'Menunggu Konfirmasi'
-                                : b.payment_status}
+                          <td className="p-3.5 space-y-1">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
+                                isPaid
+                                  ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                                  : isFailed
+                                  ? 'bg-rose-950 text-rose-300 border border-rose-800'
+                                  : isExpired || isCancelled
+                                  ? 'bg-slate-800 text-slate-300 border border-slate-700'
+                                  : 'bg-amber-950 text-amber-300 border border-amber-800'
+                              }`}
+                            >
+                              {isPaid
+                                ? 'Lunas (Paid)'
+                                : isFailed
+                                ? 'Gagal (Failed)'
+                                : isExpired
+                                ? 'Kedaluwarsa'
+                                : isCancelled
+                                ? 'Dibatalkan'
+                                : 'Pending'}
+                            </span>
+                            <span className="block text-[10px] font-mono text-slate-500">
+                              wh: {b.webhook_status || 'waiting'}
                             </span>
                           </td>
                           <td className="p-3.5 text-right">
@@ -1625,25 +1748,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                                 type="button"
                                 onClick={() => setSelectedBookingDetail(b)}
                                 className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-[11px] cursor-pointer"
-                                title="Buka Detail Pesanan & Dispatch Driver"
+                                title="Buka Detail Pesanan & Transaksi ArtoPay"
                               >
                                 Detail
                               </button>
 
-                              {!isConfirmed && (
+                              {!isPaid && !isCancelled && (
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    try {
-                                      await api.confirmAdminBookingPayment(adminPin, b.id);
-                                      loadBookings();
-                                    } catch (err: any) {
-                                      alert(err.message || 'Gagal');
-                                    }
-                                  }}
-                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition-colors cursor-pointer"
+                                  disabled={cancellingBookingId === b.id}
+                                  onClick={() => handleCancelBooking(b)}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-950/70 hover:bg-rose-700 text-rose-300 hover:text-white border border-rose-800/70 font-bold text-[11px] transition-colors cursor-pointer disabled:opacity-50"
                                 >
-                                  Konfirmasi
+                                  Batalkan
                                 </button>
                               )}
 
@@ -1693,11 +1810,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                       <th className="p-3.5 text-right">Aksi Penyesuaian</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/60 font-mono">
+                  <tbody className="divide-y divide-slate-800/60 num-tabular">
                     {pricingList.map(p => (
                       <tr key={p.id} className="hover:bg-slate-900/40">
-                        <td className="p-3.5 font-bold font-sans text-white">{p.vehicle_model}</td>
-                        <td className="p-3.5 font-sans">{p.city}</td>
+                        <td className="p-3.5 font-display font-bold text-white">{p.vehicle_model}</td>
+                        <td className="p-3.5">{p.city}</td>
                         <td className="p-3.5">{p.duration_hours} Jam</td>
                         <td className="p-3.5">{p.km_limit} km</td>
                         <td className="p-3.5">
@@ -1706,10 +1823,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                               type="number"
                               value={editPriceValue}
                               onChange={e => setEditPriceValue(Number(e.target.value))}
-                              className="w-32 px-2.5 py-1.5 text-xs rounded-lg border border-slate-600 bg-slate-900 text-white font-bold"
+                              className="w-32 px-2.5 py-1.5 text-sm rounded-lg border border-slate-600 bg-slate-900 text-white font-semibold num-tabular"
                             />
                           ) : (
-                            <strong className="text-brand-lime">
+                            <strong className="font-display font-bold text-brand-lime">
                               Rp{p.price.toLocaleString('id-ID')}
                             </strong>
                           )}
@@ -1781,20 +1898,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
               {/* Ringkasan Status Ulasan */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800">
-                  <span className="text-[11px] font-medium text-slate-400 block">Total Ulasan</span>
-                  <span className="text-2xl font-extrabold text-white mt-1 block font-mono">
+                  <span className="type-caption text-slate-400 block">Total Ulasan</span>
+                  <span className="font-display text-2xl font-extrabold text-white mt-1 block num-tabular">
                     {reviewsList.length}
                   </span>
                 </div>
                 <div className="p-4 rounded-2xl bg-slate-950 border border-amber-500/30">
-                  <span className="text-[11px] font-medium text-amber-400 block">Menunggu Persetujuan</span>
-                  <span className="text-2xl font-extrabold text-amber-300 mt-1 block font-mono">
+                  <span className="type-caption text-amber-400 block">Menunggu Persetujuan</span>
+                  <span className="font-display text-2xl font-extrabold text-amber-300 mt-1 block num-tabular">
                     {pendingReviewsCount}
                   </span>
                 </div>
                 <div className="p-4 rounded-2xl bg-slate-950 border border-emerald-500/30">
-                  <span className="text-[11px] font-medium text-emerald-400 block">Tayang (Published)</span>
-                  <span className="text-2xl font-extrabold text-emerald-300 mt-1 block font-mono">
+                  <span className="type-caption text-emerald-400 block">Tayang (Published)</span>
+                  <span className="font-display text-2xl font-extrabold text-emerald-300 mt-1 block num-tabular">
                     {reviewsList.filter(r => r.status === 'published').length}
                   </span>
                 </div>
@@ -1803,11 +1920,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
               {/* Daftar Ulasan */}
               <div className="space-y-3">
                 {isLoadingReviews && reviewsList.length === 0 ? (
-                  <div className="p-8 text-center text-xs text-slate-400 bg-slate-950 rounded-2xl border border-slate-800">
+                  <div className="p-8 text-center type-body-sm text-slate-400 bg-slate-950 rounded-2xl border border-slate-800">
                     Memuat daftar ulasan pelanggan...
                   </div>
                 ) : reviewsList.length === 0 ? (
-                  <div className="p-8 text-center text-xs text-slate-400 bg-slate-950 rounded-2xl border border-slate-800">
+                  <div className="p-8 text-center type-body-sm text-slate-400 bg-slate-950 rounded-2xl border border-slate-800">
                     Belum ada ulasan masuk.
                   </div>
                 ) : (
@@ -1823,8 +1940,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                       >
                         <div className="space-y-1.5 flex-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-bold text-sm text-white">{r.customer_name}</span>
-                            <span className="text-[11px] text-slate-400">· {r.location}</span>
+                            <span className="font-display font-bold text-sm text-white">{r.customer_name}</span>
+                            <span className="type-caption text-slate-400">· {r.location}</span>
                             <div className="flex items-center gap-0.5 ml-1">
                               {Array.from({ length: 5 }).map((_, i) => (
                                 <Star
@@ -1838,21 +1955,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                               ))}
                             </div>
                             {isPending ? (
-                              <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                              <span className="px-2 py-0.5 font-sans text-xs font-semibold rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">
                                 Menunggu Persetujuan
                               </span>
                             ) : (
-                              <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                              <span className="px-2 py-0.5 font-sans text-xs font-semibold rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                                 Published
                               </span>
                             )}
                           </div>
 
-                          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                          <p className="type-body-sm text-slate-300">
                             &ldquo;{r.comment}&rdquo;
                           </p>
 
-                          <div className="text-[10px] text-slate-500 font-mono">
+                          <div className="type-helper text-slate-500 num-tabular">
                             ID: {r.id} · Dikirim: {r.created_at}
                           </div>
                         </div>
