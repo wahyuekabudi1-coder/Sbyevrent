@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   X,
   CheckCircle2,
@@ -16,7 +16,7 @@ import {
   XCircle,
   Phone,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, ApiRequestError } from '../lib/api';
 import { PaymentDetails } from '../types';
 import { Logo } from './Logo';
 
@@ -28,9 +28,10 @@ interface PaymentModalProps {
   onPaymentSuccess: (bookingNumber: string) => void;
 }
 
-function isSafeArtoPayCheckoutUrl(urlStr: string): boolean {
+export function isSafeArtoPayCheckoutUrl(urlStr: string): boolean {
+  if (!urlStr || typeof urlStr !== 'string') return false;
   try {
-    const parsed = new URL(urlStr);
+    const parsed = new URL(urlStr.trim());
     if (parsed.protocol !== 'https:') return false;
     const host = parsed.hostname.toLowerCase();
     return host === 'arto-pay.com' || host.endsWith('.arto-pay.com');
@@ -50,13 +51,19 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [isCheckingStatus, setIsCheckingStatus] = useState<boolean>(false);
   const [isCreatingLink, setIsCreatingLink] = useState<boolean>(false);
+  const [isRedirecting, setIsRedirecting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [iframeNotice, setIframeNotice] = useState<string | null>(null);
   const [timeLeft, setTimeLeft] = useState<number>(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [readyPaymentUrl, setReadyPaymentUrl] = useState<string | null>(null);
   const [needsPhoneVerify, setNeedsPhoneVerify] = useState<boolean>(false);
   const [verifyPhoneInput, setVerifyPhoneInput] = useState<string>('');
+
+  // Synchronous ref lock prevents duplicate create-link API calls on rapid double clicks
+  const payRequestInFlightRef = useRef<boolean>(false);
+  const redirectFallbackTimerRef = useRef<number | null>(null);
 
   // Body scroll lock
   useEffect(() => {
@@ -104,15 +111,24 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     [bookingNumber]
   );
 
-  // Initial load on open
+  // Initial load on open & timer cleanup
   useEffect(() => {
     if (isOpen && bookingNumber) {
       setActionError(null);
+      setIframeNotice(null);
       setNeedsPhoneVerify(false);
       setVerifyPhoneInput('');
       setReadyPaymentUrl(null);
+      setIsRedirecting(false);
+      payRequestInFlightRef.current = false;
       loadBookingDetails(false);
     }
+    return () => {
+      if (redirectFallbackTimerRef.current !== null) {
+        window.clearTimeout(redirectFallbackTimerRef.current);
+        redirectFallbackTimerRef.current = null;
+      }
+    };
   }, [isOpen, bookingNumber, loadBookingDetails]);
 
   // Real-time backend polling every 6 seconds while waiting for verified ArtoPay webhook
@@ -144,9 +160,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   }, [isOpen, booking?.paymentStatus, timeLeft, loadBookingDetails]);
 
   const handlePayNow = async (regenerate = false) => {
-    if (!bookingNumber) return;
+    if (!bookingNumber || payRequestInFlightRef.current) return;
+
+    payRequestInFlightRef.current = true;
     setIsCreatingLink(true);
+    setIsRedirecting(false);
     setActionError(null);
+    setIframeNotice(null);
 
     try {
       const link = await api.createArtoPayLink(bookingNumber, {
@@ -154,23 +174,71 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         customerPhone: verifyPhoneInput.trim() || undefined,
       });
 
-      if (!link.paymentUrl || !isSafeArtoPayCheckoutUrl(link.paymentUrl)) {
-        throw new Error('Link pembayaran dari ArtoPay tidak valid. Mohon coba beberapa saat lagi.');
+      const targetUrl = typeof link?.paymentUrl === 'string' ? link.paymentUrl.trim() : '';
+      if (!targetUrl || !isSafeArtoPayCheckoutUrl(targetUrl)) {
+        throw new Error(
+          'URL pembayaran ArtoPay dari server kosong atau tidak valid. Pembayaran tidak dapat dilanjutkan.'
+        );
       }
 
-      setReadyPaymentUrl(link.paymentUrl);
+      setReadyPaymentUrl(targetUrl);
       setNeedsPhoneVerify(false);
-      await loadBookingDetails(true);
 
-      // Redirect customer to official ArtoPay Payment Link checkout
-      window.location.assign(link.paymentUrl);
-    } catch (err: any) {
-      if (err?.status === 403) {
-        setNeedsPhoneVerify(true);
+      // Detect embedded iframe context (ArtoPay disallows framing via X-Frame-Options/CSP)
+      let isEmbeddedIframe = false;
+      try {
+        isEmbeddedIframe = window.self !== window.top;
+      } catch {
+        isEmbeddedIframe = true;
       }
-      setActionError(err.message || 'Gagal menyiapkan link pembayaran ArtoPay.');
+
+      if (isEmbeddedIframe) {
+        let topRedirectSucceeded = false;
+        try {
+          if (window.top && window.top.location) {
+            window.top.location.assign(targetUrl);
+            topRedirectSucceeded = true;
+          }
+        } catch {
+          topRedirectSucceeded = false;
+        }
+
+        if (topRedirectSucceeded) {
+          setIsRedirecting(true);
+        } else {
+          setIframeNotice(
+            'Halaman pembayaran ArtoPay sudah siap. Karena tampilan berjalan di dalam frame tersemat, klik tombol "Lanjutkan ke Halaman ArtoPay" di bawah untuk membuka halaman pembayaran resmi.'
+          );
+        }
+      } else {
+        setIsRedirecting(true);
+        if (redirectFallbackTimerRef.current !== null) {
+          window.clearTimeout(redirectFallbackTimerRef.current);
+        }
+        // Reset redirecting indicator if browser keeps user on page (e.g., navigation cancelled)
+        redirectFallbackTimerRef.current = window.setTimeout(() => {
+          setIsRedirecting(false);
+        }, 5000);
+
+        // Redirect customer directly to official ArtoPay Payment Link checkout without extra blocking fetches
+        window.location.assign(targetUrl);
+      }
+    } catch (err: any) {
+      setIsRedirecting(false);
+      if (err instanceof ApiRequestError) {
+        if (err.status === 403 || err.code === 'BOOKING_OWNERSHIP_REQUIRED') {
+          setNeedsPhoneVerify(true);
+        }
+        if (err.code === 'BOOKING_ALREADY_PAID') {
+          void loadBookingDetails(true);
+        }
+        setActionError(err.message);
+      } else {
+        setActionError(err?.message || 'Gagal menyiapkan link pembayaran ArtoPay. Silakan coba lagi.');
+      }
     } finally {
       setIsCreatingLink(false);
+      payRequestInFlightRef.current = false;
     }
   };
 
@@ -590,26 +658,30 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
             {/* Pesan Error Aksi */}
             {actionError && (
-              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 type-body-sm flex items-start gap-2">
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 type-body-sm flex items-start gap-2"
+              >
                 <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                 <span>{actionError}</span>
               </div>
             )}
 
-            {/* Fallback tautan langsung jika Payment Link sudah terbuat */}
+            {/* Pemberitahuan khusus iframe & tautan langsung jika Payment Link sudah siap */}
             {readyPaymentUrl && booking.paymentStatus === 'pending' && !isExpired && (
-              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-emerald-900 font-medium">
-                  Link pembayaran ArtoPay siap dibuka:
-                </span>
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2.5 text-xs">
+                <p className="text-emerald-900 font-medium leading-relaxed">
+                  {iframeNotice ||
+                    'Link pembayaran ArtoPay siap dibuka. Jika pengalihan otomatis tidak berjalan, klik tautan langsung di bawah:'}
+                </p>
                 <a
                   href={readyPaymentUrl}
-                  target="_top"
+                  target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-display font-bold text-brand-teal hover:underline"
+                  className="w-full py-2.5 px-4 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors shadow-2xs"
                 >
-                  <span>Buka Halaman ArtoPay</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Lanjutkan ke Halaman ArtoPay</span>
+                  <ExternalLink className="w-3.5 h-3.5 text-brand-lime" />
                 </a>
               </div>
             )}
@@ -620,13 +692,17 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handlePayNow(false)}
-                  disabled={isCreatingLink}
-                  className="w-full py-4 px-4 type-btn text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm cursor-pointer transition-all flex items-center justify-center gap-2 disabled:opacity-50 min-h-[48px]"
+                  disabled={isCreatingLink || isRedirecting}
+                  className="w-full py-4 px-4 type-btn text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm cursor-pointer transition-all flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed min-h-[48px]"
                 >
-                  {isCreatingLink ? (
+                  {isCreatingLink || isRedirecting ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin text-brand-lime" />
-                      <span>Menyiapkan Halaman ArtoPay...</span>
+                      <span>
+                        {isRedirecting
+                          ? 'Mengalihkan ke Halaman ArtoPay...'
+                          : 'Menyiapkan Halaman ArtoPay...'}
+                      </span>
                     </>
                   ) : (
                     <>
@@ -642,13 +718,17 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handlePayNow(true)}
-                  disabled={isCreatingLink}
-                  className="w-full py-4 px-4 type-btn text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm cursor-pointer transition-all flex items-center justify-center gap-2 disabled:opacity-50 min-h-[48px]"
+                  disabled={isCreatingLink || isRedirecting}
+                  className="w-full py-4 px-4 type-btn text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm cursor-pointer transition-all flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed min-h-[48px]"
                 >
-                  {isCreatingLink ? (
+                  {isCreatingLink || isRedirecting ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin text-brand-lime" />
-                      <span>Membuat Link Pembayaran Baru...</span>
+                      <span>
+                        {isRedirecting
+                          ? 'Mengalihkan ke Halaman ArtoPay...'
+                          : 'Membuat Link Pembayaran Baru...'}
+                      </span>
                     </>
                   ) : (
                     <>

@@ -81,13 +81,19 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
+// Safe diagnostic request trace (never logs secrets, auth headers, or raw bodies)
+app.use((req: Request, _res: Response, next: NextFunction) => {
+  console.info(`[API:Vercel] ${req.method} ${req.originalUrl || req.url}`);
+  next();
+});
+
 // Ensure database is ready per serverless cold start (return clean JSON on failure, never HTML)
 app.use(async (_req: Request, res: Response, next: NextFunction) => {
   try {
     await ensureDatabaseReady();
     next();
   } catch (error: any) {
-    console.error('[Vercel Serverless Function] DB init error:', error);
+    console.error('[Vercel Serverless Function] DB init error:', error?.message || error);
     return res.status(500).json({
       success: false,
       code: 'DB_INIT_FAILED',

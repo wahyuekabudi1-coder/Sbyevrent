@@ -617,7 +617,7 @@ apiRouter.post('/bookings/taxi', bookingLimiter, async (req: Request, res: Respo
 // Ambil status & data checkout untuk layar pembayaran & E-Receipt
 apiRouter.get('/payment/:bookingNumber', paymentLimiter, async (req: Request, res: Response) => {
   await cleanExpiredBookings();
-  const { bookingNumber } = req.params;
+  const bookingNumber = String(req.params.bookingNumber || '').trim().toUpperCase();
 
   try {
     const booking = await dbAdapter.get<any>(
@@ -632,7 +632,14 @@ apiRouter.get('/payment/:bookingNumber', paymentLimiter, async (req: Request, re
     );
 
     if (!booking) {
-      return res.status(404).json({ success: false, message: 'Nomor pesanan tidak ditemukan.' });
+      return res.status(404).json({
+        success: false,
+        code: getDatabaseMode() === 'ephemeral-tmp-sqlite' ? 'EPHEMERAL_DB_BOOKING_NOT_FOUND' : 'BOOKING_NOT_FOUND',
+        message:
+          getDatabaseMode() === 'ephemeral-tmp-sqlite'
+            ? 'Nomor pesanan tidak ditemukan pada instance serverless sementara. Pastikan TURSO_DATABASE_URL dan TURSO_AUTH_TOKEN sudah dikonfigurasi di Vercel.'
+            : 'Nomor pesanan tidak ditemukan.',
+      });
     }
 
     const effectiveExpiresAt = booking.payment_expires_at || booking.expires_at;
@@ -711,10 +718,23 @@ apiRouter.get('/payment/:bookingNumber', paymentLimiter, async (req: Request, re
 // Buat atau ambil ArtoPay Payment Link resmi (mendukung regenerasi jika failed/expired tanpa duplikasi booking)
 apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (req: Request, res: Response) => {
   await cleanExpiredBookings();
-  const { bookingNumber } = req.params;
+  const bookingNumber = String(req.params.bookingNumber || '').trim().toUpperCase();
   const headerToken = (req.headers['x-booking-token'] as string) || req.body?.bookingAccessToken || '';
   const verifyPhone = (req.body?.customerPhone as string) || '';
   const forceRegenerate = Boolean(req.body?.regenerate);
+  const dbMode = getDatabaseMode();
+
+  console.info(
+    `[PaymentFlow] Stage 1: create-link request received (booking=${bookingNumber || 'EMPTY'}, regenerate=${forceRegenerate}, hasToken=${Boolean(headerToken)}, hasPhone=${Boolean(verifyPhone)}, dbMode=${dbMode})`
+  );
+
+  if (!bookingNumber) {
+    return res.status(400).json({
+      success: false,
+      code: 'INVALID_BOOKING_NUMBER',
+      message: 'Nomor booking tidak valid.',
+    });
+  }
 
   try {
     const existing = await dbAdapter.get<any>(
@@ -723,18 +743,37 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
     );
 
     if (!existing) {
-      return res.status(404).json({ success: false, message: 'Nomor booking tidak ditemukan.' });
+      const isEphemeral = dbMode === 'ephemeral-tmp-sqlite';
+      console.warn(
+        `[PaymentFlow] Stage 2: Booking not found (booking=${bookingNumber}, dbMode=${dbMode}, persistent=${isPersistentDatabase()})`
+      );
+      return res.status(404).json({
+        success: false,
+        code: isEphemeral ? 'EPHEMERAL_DB_BOOKING_NOT_FOUND' : 'BOOKING_NOT_FOUND',
+        message: isEphemeral
+          ? 'Nomor booking tidak ditemukan karena server serverless masih memakai SQLite sementara (/tmp). Konfigurasikan TURSO_DATABASE_URL dan TURSO_AUTH_TOKEN pada Vercel agar data booking tersimpan permanen.'
+          : 'Nomor booking tidak ditemukan.',
+      });
     }
+
+    console.info(
+      `[PaymentFlow] Stage 2: Booking found (booking=${existing.booking_number}, service=${existing.service_type}, paymentStatus=${existing.payment_status}, total=${existing.total_amount})`
+    );
 
     // Ownership verification: require either valid booking_access_token OR matching customer_phone
     if (existing.booking_access_token) {
-      const tokenMatches = headerToken && safeStringEqual(headerToken, existing.booking_access_token);
-      const phoneMatches =
-        verifyPhone && normalizePhone(verifyPhone) === normalizePhone(existing.customer_phone);
+      const tokenMatches = Boolean(headerToken && safeStringEqual(headerToken, existing.booking_access_token));
+      const phoneMatches = Boolean(
+        verifyPhone && normalizePhone(verifyPhone) === normalizePhone(existing.customer_phone)
+      );
 
       if (!tokenMatches && !phoneMatches) {
+        console.warn(
+          `[PaymentFlow] Stage 3: Ownership verification failed (booking=${existing.booking_number}, hasToken=${Boolean(headerToken)}, hasPhone=${Boolean(verifyPhone)})`
+        );
         return res.status(403).json({
           success: false,
+          code: 'BOOKING_OWNERSHIP_REQUIRED',
           message: 'Verifikasi kepemilikan pesanan diperlukan. Pastikan nomor WhatsApp pemesan sesuai.',
         });
       }
@@ -742,8 +781,10 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
 
     // Never create a new Payment Link for an already paid booking!
     if (existing.payment_status === 'paid') {
+      console.info(`[PaymentFlow] Stage 4: Rejected because booking already paid (booking=${existing.booking_number})`);
       return res.status(400).json({
         success: false,
+        code: 'BOOKING_ALREADY_PAID',
         message: 'Pesanan ini sudah lunas dan terverifikasi. Tidak perlu membuat link pembayaran baru.',
       });
     }
@@ -760,6 +801,9 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
       isSafeArtoPayUrl(existing.payment_url) &&
       isStillUnexpired
     ) {
+      console.info(
+        `[PaymentFlow] Stage 5: Reusing active ArtoPay link (booking=${existing.booking_number}, linkId=${existing.payment_link_id || '-'})`
+      );
       return res.json({
         success: true,
         reused: true,
@@ -769,7 +813,7 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
           paymentUrl: existing.payment_url,
           referenceCode: existing.payment_reference || existing.booking_number,
           expiresAt: currentExpStr,
-          totalAmount: existing.total_amount,
+          totalAmount: Number(existing.total_amount),
         },
       });
     }
@@ -788,6 +832,7 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
       if (!existing.booking_date || existing.booking_date <= todayStr) {
         return res.status(400).json({
           success: false,
+          code: 'SCHEDULE_PASSED',
           message: 'Jadwal pemesanan rental sudah melewati batas H-1. Silakan buat pemesanan untuk tanggal baru.',
         });
       }
@@ -876,6 +921,10 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
         ? `Taksi Listrik ${existing.city} (${existing.distance_km || '-'} km) - ${existing.booking_number}`
         : `Rental ${existing.vehicle_model || 'VinFast VF e34'} ${existing.duration_hours || 3} Jam (${existing.city}, ${existing.booking_date}) - ${existing.booking_number}`;
 
+    console.info(
+      `[PaymentFlow] Stage 6: Calling ArtoPay API (booking=${existing.booking_number}, ref=${nextReferenceCode}, attempt=${nextAttempt}, total=${existing.total_amount})`
+    );
+
     // Create official ArtoPay Payment Link using server-stored total_amount (NEVER client price)
     const linkResult = await createArtoPayPaymentLink({
       referenceCode: nextReferenceCode,
@@ -925,6 +974,10 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
       ]
     );
 
+    console.info(
+      `[PaymentFlow] Stage 7: Payment link saved & responding JSON (booking=${existing.booking_number}, linkId=${linkResult.paymentLinkId})`
+    );
+
     res.json({
       success: true,
       reused: false,
@@ -939,20 +992,39 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
     });
   } catch (error: any) {
     if (error instanceof ArtoPayError) {
+      const providerStatus =
+        typeof error.details === 'object' &&
+        error.details !== null &&
+        'providerHttpStatus' in error.details &&
+        typeof (error.details as { providerHttpStatus?: unknown }).providerHttpStatus === 'number'
+          ? (error.details as { providerHttpStatus: number }).providerHttpStatus
+          : undefined;
+
+      console.error(
+        `[PaymentFlow] Stage 6 FAILED (ArtoPayError): booking=${bookingNumber} code=${error.code} httpStatus=${error.httpStatus} providerHttpStatus=${providerStatus ?? 'N/A'}`
+      );
       return res.status(error.httpStatus).json({
         success: false,
         code: error.code,
         message: error.message,
+        ...(providerStatus ? { providerStatus } : {}),
       });
     }
-    res.status(409).json({ success: false, message: error.message || 'Gagal membuat link pembayaran ArtoPay.' });
+    console.error(
+      `[PaymentFlow] FAILED (Unhandled): booking=${bookingNumber} message=${error?.message || 'Unknown error'}`
+    );
+    res.status(409).json({
+      success: false,
+      code: 'PAYMENT_LINK_ERROR',
+      message: error.message || 'Gagal membuat link pembayaran ArtoPay.',
+    });
   }
 });
 
 // Sync status read-only check (does NOT blindly mark paid; verifies against ArtoPay API only for EXPIRED/CANCELLED sync; PAID remains webhook-authoritative!)
 apiRouter.get('/payments/:bookingNumber/status', paymentLimiter, async (req: Request, res: Response) => {
   await cleanExpiredBookings();
-  const { bookingNumber } = req.params;
+  const bookingNumber = String(req.params.bookingNumber || '').trim().toUpperCase();
 
   try {
     const booking = await dbAdapter.get<any>(
@@ -965,7 +1037,11 @@ apiRouter.get('/payments/:bookingNumber/status', paymentLimiter, async (req: Req
     );
 
     if (!booking) {
-      return res.status(404).json({ success: false, message: 'Booking tidak ditemukan.' });
+      return res.status(404).json({
+        success: false,
+        code: 'BOOKING_NOT_FOUND',
+        message: 'Booking tidak ditemukan.',
+      });
     }
 
     // Optional live check if still pending and payment_link_id exists to detect EXPIRED/CANCELLED promptly

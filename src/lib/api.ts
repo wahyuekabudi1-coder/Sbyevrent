@@ -15,10 +15,8 @@ const BOOKING_TOKEN_PREFIX = 'sjt_booking_token_';
  * - Strips trailing slashes and trailing '/api' to prevent accidental '/api/api/*' double-prefixing.
  */
 function resolveApiBaseUrl(): string {
-  const raw =
-    (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
-    (import.meta.env.VITE_API_URL as string | undefined) ||
-    '';
+  const env = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+  const raw = env?.VITE_API_BASE_URL || env?.VITE_API_URL || '';
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!trimmed) return '';
   return trimmed.endsWith('/api') ? trimmed.slice(0, -4) : trimmed;
@@ -157,19 +155,33 @@ async function apiRequest<T = any>(
   return parsed as T;
 }
 
+const bookingTokenMemoryStore = new Map<string, string>();
+
 export function saveBookingAccessToken(bookingNumber: string, token?: string) {
   if (!bookingNumber || !token) return;
+  const key = bookingNumber.trim().toUpperCase();
+  bookingTokenMemoryStore.set(key, token);
   try {
-    sessionStorage.setItem(`${BOOKING_TOKEN_PREFIX}${bookingNumber}`, token);
+    sessionStorage.setItem(`${BOOKING_TOKEN_PREFIX}${key}`, token);
   } catch {
-    // Ignore storage errors in restricted contexts
+    // Memory store still holds the token in restricted/private iframe contexts
   }
 }
 
 export function getBookingAccessToken(bookingNumber: string): string {
   if (!bookingNumber) return '';
+  const key = bookingNumber.trim().toUpperCase();
+  const memToken = bookingTokenMemoryStore.get(key);
+  if (memToken) return memToken;
   try {
-    return sessionStorage.getItem(`${BOOKING_TOKEN_PREFIX}${bookingNumber}`) || '';
+    const stored =
+      sessionStorage.getItem(`${BOOKING_TOKEN_PREFIX}${key}`) ||
+      sessionStorage.getItem(`${BOOKING_TOKEN_PREFIX}${bookingNumber}`) ||
+      '';
+    if (stored) {
+      bookingTokenMemoryStore.set(key, stored);
+    }
+    return stored;
   } catch {
     return '';
   }

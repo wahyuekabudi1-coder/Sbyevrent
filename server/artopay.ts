@@ -76,7 +76,11 @@ export function getArtoPayConfig(): ArtoPayConfig {
   }
 
   const apiKey = (process.env.ARTOPAY_API_KEY || '').trim();
-  const secretKey = (process.env.ARTOPAY_SECRET_KEY || '').trim();
+  const envSpecificSecret =
+    env === 'production'
+      ? (process.env.ARTOPAY_LIVE_SECRET_KEY || '').trim()
+      : (process.env.ARTOPAY_SANDBOX_SECRET_KEY || '').trim();
+  const secretKey = (process.env.ARTOPAY_SECRET_KEY || envSpecificSecret || '').trim();
 
   // Official ArtoPay docs: webhook X-Signature uses ARTOPAY_WEBHOOK_SECRET (whsec_...)
   // or the business unit initial secret key (sk_...). Support comma-separated rotation secrets.
@@ -219,13 +223,15 @@ export async function createArtoPayPaymentLink(
   }
 
   const endpoint = `${config.baseUrl}/v1.0/payment-link`;
+  // Official ArtoPay create-payment-link headers: Content-Type + X-Secret-Key
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-Secret-Key': config.secretKey,
   };
-  if (config.apiKey) {
-    headers['X-API-Key'] = config.apiKey;
-  }
+
+  console.info(
+    `[ArtoPay] Request create-payment-link -> env=${config.env}, ref=${input.referenceCode}, total=${safeTotal}, expiredAt=${expiredAtRfc3339}`
+  );
 
   let response: globalThis.Response;
   try {
@@ -236,6 +242,9 @@ export async function createArtoPayPaymentLink(
       signal: AbortSignal.timeout(20_000),
     });
   } catch (err: any) {
+    console.error(
+      `[ArtoPay] Network error create-payment-link ref=${input.referenceCode}: ${err?.message || 'Unknown network error'}`
+    );
     throw new ArtoPayError(
       `Gagal menghubungi server ArtoPay (${config.env}): ${err?.message || 'Koneksi terputus'}`,
       'ARTOPAY_NETWORK_ERROR',
@@ -243,6 +252,7 @@ export async function createArtoPayPaymentLink(
     );
   }
 
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
   const rawText = await response.text();
   let parsedBody: any = null;
   try {
@@ -251,25 +261,63 @@ export async function createArtoPayPaymentLink(
     parsedBody = { rawText };
   }
 
+  const providerCode = String(parsedBody?.responseCode || parsedBody?.code || response.status);
+  console.info(
+    `[ArtoPay] Response create-payment-link <- ref=${input.referenceCode}, http=${response.status}, contentType=${contentType || 'unknown'}, providerCode=${providerCode}`
+  );
+
   if (!response.ok || parsedBody?.responseCode !== '2002700' || !parsedBody?.responseData?.url) {
-    const errMsg =
+    const plainTextReason =
+      typeof parsedBody?.rawText === 'string' && parsedBody.rawText.trim()
+        ? parsedBody.rawText.trim().slice(0, 200)
+        : '';
+    const providerReason =
       parsedBody?.responseMessage ||
       parsedBody?.message ||
+      plainTextReason ||
       `ArtoPay menolak pembuatan Payment Link (HTTP ${response.status}).`;
-    throw new ArtoPayError(errMsg, String(parsedBody?.responseCode || response.status), response.status >= 400 && response.status < 500 ? response.status : 502, parsedBody);
+
+    // Safe diagnostic log (never logs secret key or customer PII)
+    console.error(
+      `[ArtoPay] Create Payment Link FAILED ref=${input.referenceCode}, http=${response.status}, code=${providerCode}, reason=${providerReason}`
+    );
+
+    const mappedHttpStatus =
+      response.status === 401 || response.status === 403
+        ? 502
+        : response.status >= 400 && response.status < 500
+        ? response.status
+        : 502;
+
+    const userFacingMessage =
+      response.status === 401
+        ? `Autentikasi ke ArtoPay (${config.env}) gagal (${providerReason}). Periksa kesesuaian ARTOPAY_SECRET_KEY dengan lingkungan ${config.env}.`
+        : `ArtoPay gagal membuat Payment Link (${providerCode}): ${providerReason}`;
+
+    throw new ArtoPayError(userFacingMessage, providerCode, mappedHttpStatus, {
+      providerHttpStatus: response.status,
+      providerCode,
+      providerReason,
+    });
   }
 
-  const paymentLinkId = String(parsedBody.responseData.id || '');
-  const paymentUrl = String(parsedBody.responseData.url || '');
+  const paymentLinkId = String(parsedBody.responseData.id || '').trim();
+  const paymentUrl = String(parsedBody.responseData.url || '').trim();
 
   if (!paymentLinkId || !isSafeArtoPayUrl(paymentUrl)) {
+    console.error(
+      `[ArtoPay] Invalid Payment Link URL returned ref=${input.referenceCode}, hasId=${Boolean(paymentLinkId)}`
+    );
     throw new ArtoPayError(
       'URL pembayaran yang dikembalikan oleh ArtoPay tidak valid atau tidak aman.',
       'ARTOPAY_INVALID_URL',
-      502,
-      parsedBody
+      502
     );
   }
+
+  console.info(
+    `[ArtoPay] Payment Link CREATED ref=${input.referenceCode}, linkId=${paymentLinkId}`
+  );
 
   return {
     paymentLinkId,
