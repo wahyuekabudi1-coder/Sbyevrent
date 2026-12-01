@@ -143,7 +143,8 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
           `https://nominatim.openstreetmap.org/search?format=json&q=${q}&limit=4&countrycodes=id`,
           { headers: { 'Accept-Language': 'id' } }
         );
-        if (res.ok) {
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && contentType.includes('application/json')) {
           const data = await res.json();
           if (Array.isArray(data)) {
             setPickupSuggestions(data);
@@ -184,7 +185,8 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
             `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
             { headers: { 'Accept-Language': 'id' } }
           );
-          if (res.ok) {
+          const contentType = (res.headers.get('content-type') || '').toLowerCase();
+          if (res.ok && contentType.includes('application/json')) {
             const data = await res.json();
             if (data && data.display_name) {
               setPickupAddress(data.display_name);

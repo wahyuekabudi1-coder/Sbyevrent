@@ -81,7 +81,11 @@ export const InteractivePickupMap: React.FC<InteractivePickupMapProps> = ({
         `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
         { headers: { 'Accept-Language': 'id' } }
       );
-      if (!res.ok) throw new Error('Network error');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        throw new Error(`Unexpected non-JSON response (${contentType || 'unknown'})`);
+      }
       const data = await res.json();
       
       const road = data.address?.road || data.address?.pedestrian || data.address?.suburb || '';

@@ -90,6 +90,39 @@ app.get('/sitemap.xml', (req, res) => {
 // API Routes
 app.use('/api', apiRouter);
 
+// Guarantee unmatched /api/* routes NEVER fall through to Vite or index.html
+app.use('/api', (req, res) => {
+  res.status(404).json({
+    success: false,
+    code: 'API_ROUTE_NOT_FOUND',
+    message: `Endpoint API tidak ditemukan: ${req.method} ${req.originalUrl}`,
+  });
+});
+
+// Guarantee malformed JSON or unhandled errors on /api/* ALWAYS return JSON (never Express HTML)
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (!req.path.startsWith('/api')) {
+    return next(err);
+  }
+  if (res.headersSent) return;
+
+  if (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && 'body' in err)) {
+    return res.status(400).json({
+      success: false,
+      code: 'INVALID_JSON_BODY',
+      message: 'Format JSON pada body request tidak valid.',
+    });
+  }
+
+  console.error(`[API Error] ${req.method} ${req.originalUrl}:`, err);
+  const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+  return res.status(status).json({
+    success: false,
+    code: err?.code || 'INTERNAL_SERVER_ERROR',
+    message: status >= 500 ? 'Terjadi kesalahan internal pada server API.' : err?.message || 'Permintaan tidak dapat diproses.',
+  });
+});
+
 // Setup Vite middleware in dev or static files in production
 async function startServer() {
   await ensureDatabaseReady();
@@ -107,7 +140,14 @@ async function startServer() {
     const distPath = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
       app.use(express.static(distPath));
-      app.get('*', (_req, res) => {
+      app.get('*', (req, res) => {
+        if (req.path === '/api' || req.path.startsWith('/api/')) {
+          return res.status(404).json({
+            success: false,
+            code: 'API_ROUTE_NOT_FOUND',
+            message: `Endpoint API tidak ditemukan: ${req.method} ${req.originalUrl}`,
+          });
+        }
         res.sendFile(path.resolve(distPath, 'index.html'));
       });
     }

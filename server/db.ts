@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import type BetterSqlite3 from 'better-sqlite3';
 import { createClient, type Client, type InArgs } from '@libsql/client';
 import path from 'path';
 import fs from 'fs';
@@ -29,42 +29,63 @@ const remoteUrl = resolveTursoUrl();
 const remoteAuthToken = (process.env.TURSO_AUTH_TOKEN || '').trim() || undefined;
 
 let libsqlClient: Client | null = null;
-let sqliteDb: Database.Database | null = null;
-let dbMode: DatabaseMode = 'local-sqlite';
+let sqliteDb: BetterSqlite3.Database | null = null;
+let sqliteInitPromise: Promise<BetterSqlite3.Database> | null = null;
+let dbMode: DatabaseMode = remoteUrl
+  ? 'turso-libsql'
+  : isServerless
+  ? 'ephemeral-tmp-sqlite'
+  : 'local-sqlite';
 
 if (remoteUrl) {
   libsqlClient = createClient({
     url: remoteUrl,
     authToken: remoteAuthToken,
   });
-  dbMode = 'turso-libsql';
-} else {
-  const dataDir = isServerless ? '/tmp' : path.resolve(process.cwd(), 'data');
-  dbMode = isServerless ? 'ephemeral-tmp-sqlite' : 'local-sqlite';
+}
 
-  if (isServerless) {
-    console.warn(
-      '[DB WARNING] Running on Vercel Serverless without TURSO_DATABASE_URL. Falling back to ephemeral /tmp SQLite. Configure TURSO_DATABASE_URL & TURSO_AUTH_TOKEN for permanent production persistence.'
-    );
+async function getSqliteInstance(): Promise<BetterSqlite3.Database> {
+  if (sqliteDb) return sqliteDb;
+  if (!sqliteInitPromise) {
+    sqliteInitPromise = (async () => {
+      const mod = await import('better-sqlite3');
+      const DatabaseCtor = mod.default;
+
+      const dataDir = isServerless ? '/tmp' : path.resolve(process.cwd(), 'data');
+      dbMode = isServerless ? 'ephemeral-tmp-sqlite' : 'local-sqlite';
+
+      if (isServerless) {
+        console.warn(
+          '[DB WARNING] Running on Vercel Serverless without TURSO_DATABASE_URL. Falling back to ephemeral /tmp SQLite. Configure TURSO_DATABASE_URL & TURSO_AUTH_TOKEN for permanent production persistence.'
+        );
+      }
+
+      try {
+        if (!fs.existsSync(dataDir)) {
+          fs.mkdirSync(dataDir, { recursive: true });
+        }
+      } catch (err) {
+        console.warn('[DB] Could not create data directory, using /tmp as fallback:', err);
+      }
+
+      const dbPath = path.join(dataDir, 'sjtrans.db');
+      const instance = new DatabaseCtor(dbPath);
+
+      try {
+        instance.pragma('journal_mode = WAL');
+        instance.pragma('foreign_keys = ON');
+      } catch (err) {
+        console.warn('[DB Pragma warning]:', err);
+      }
+
+      sqliteDb = instance;
+      return instance;
+    })().catch((err) => {
+      sqliteInitPromise = null;
+      throw err;
+    });
   }
-
-  try {
-    if (!fs.existsSync(dataDir)) {
-      fs.mkdirSync(dataDir, { recursive: true });
-    }
-  } catch (err) {
-    console.warn('[DB] Could not create data directory, using /tmp as fallback:', err);
-  }
-
-  const dbPath = path.join(dataDir, 'sjtrans.db');
-  sqliteDb = new Database(dbPath);
-
-  try {
-    sqliteDb.pragma('journal_mode = WAL');
-    sqliteDb.pragma('foreign_keys = ON');
-  } catch (err) {
-    console.warn('[DB Pragma warning]:', err);
-  }
+  return sqliteInitPromise;
 }
 
 export function getDatabaseMode(): DatabaseMode {
@@ -88,7 +109,7 @@ function toLibSqlArgs(params?: any[]): InArgs {
   return params.map((p) => (p === undefined ? null : p));
 }
 
-function createSqliteExecutor(instance: Database.Database): DbExecutor {
+function createSqliteExecutor(instance: BetterSqlite3.Database): DbExecutor {
   return {
     async all<T = any>(sql: string, params: any[] = []): Promise<T[]> {
       return instance.prepare(sql).all(...params) as T[];
@@ -101,6 +122,28 @@ function createSqliteExecutor(instance: Database.Database): DbExecutor {
       return { changes: Number(info.changes || 0) };
     },
     async exec(sql: string): Promise<void> {
+      instance.exec(sql);
+    },
+  };
+}
+
+function createLazySqliteExecutor(): DbExecutor {
+  return {
+    async all<T = any>(sql: string, params: any[] = []): Promise<T[]> {
+      const instance = await getSqliteInstance();
+      return instance.prepare(sql).all(...params) as T[];
+    },
+    async get<T = any>(sql: string, params: any[] = []): Promise<T | undefined> {
+      const instance = await getSqliteInstance();
+      return instance.prepare(sql).get(...params) as T | undefined;
+    },
+    async run(sql: string, params: any[] = []): Promise<{ changes: number }> {
+      const instance = await getSqliteInstance();
+      const info = instance.prepare(sql).run(...params);
+      return { changes: Number(info.changes || 0) };
+    },
+    async exec(sql: string): Promise<void> {
+      const instance = await getSqliteInstance();
       instance.exec(sql);
     },
   };
@@ -129,7 +172,7 @@ function createLibSqlExecutor(client: Client): DbExecutor {
 
 export const dbAdapter: DbExecutor = libsqlClient
   ? createLibSqlExecutor(libsqlClient)
-  : createSqliteExecutor(sqliteDb!);
+  : createLazySqliteExecutor();
 
 // Serialize async transactions on single local SQLite connection
 let sqliteTxQueue: Promise<unknown> = Promise.resolve();
@@ -169,7 +212,7 @@ export async function dbTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Prom
 
   // Local SQLite serialized transaction
   const runTask = async (): Promise<T> => {
-    const instance = sqliteDb!;
+    const instance = await getSqliteInstance();
     const exec = createSqliteExecutor(instance);
     instance.exec('BEGIN IMMEDIATE');
     try {
