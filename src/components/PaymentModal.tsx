@@ -15,8 +15,9 @@ import {
   CreditCard,
   XCircle,
   Phone,
+  Download,
 } from 'lucide-react';
-import { api, ApiRequestError } from '../lib/api';
+import { api, ApiRequestError, saveLastPaymentBooking } from '../lib/api';
 import { PaymentDetails } from '../types';
 import { Logo } from './Logo';
 
@@ -26,18 +27,170 @@ interface PaymentModalProps {
   returnedFromGateway?: boolean;
   onClose: () => void;
   onPaymentSuccess: (bookingNumber: string) => void;
+  onRedirectToPaymentResult?: (bookingNumber: string) => void;
 }
 
-export function isSafeArtoPayCheckoutUrl(urlStr: string): boolean {
-  if (!urlStr || typeof urlStr !== 'string') return false;
-  try {
-    const parsed = new URL(urlStr.trim());
-    if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    return host === 'arto-pay.com' || host.endsWith('.arto-pay.com');
-  } catch {
-    return false;
+export type ClientPaymentUrlValidationCode =
+  | 'PAYMENT_URL_MISSING'
+  | 'PAYMENT_URL_INVALID'
+  | 'PAYMENT_URL_PROTOCOL_REJECTED'
+  | 'PAYMENT_URL_HOST_REJECTED';
+
+export type ClientPaymentUrlValidationResult =
+  | {
+      valid: true;
+      url: string;
+      hostname: string;
+      protocol: 'https:';
+    }
+  | {
+      valid: false;
+      code: ClientPaymentUrlValidationCode;
+      hostname: string | null;
+      protocol: string | null;
+      reason: string;
+      userMessage: string;
+    };
+
+const VERIFIED_SANDBOX_CHECKOUT_HOSTS = new Set([
+  'pay-sandbox.arto-pay.com',
+  'pay-sandbox.ojire.com',
+  'sandbox.arto-pay.com',
+]);
+
+const VERIFIED_PRODUCTION_CHECKOUT_HOSTS = new Set([
+  'arto-pay.com',
+  'pay.arto-pay.com',
+  'pay.ojire.com',
+]);
+
+function isAllowedArtoPayCheckoutHost(
+  hostname: string,
+  expectedEnv?: 'sandbox' | 'production'
+): boolean {
+  const host = String(hostname || '').trim().toLowerCase();
+  if (!host || host.startsWith('.')) return false;
+  const isArtoPaySubdomain =
+    host.endsWith('.arto-pay.com') && host.length > '.arto-pay.com'.length;
+
+  if (expectedEnv === 'sandbox') {
+    if (VERIFIED_SANDBOX_CHECKOUT_HOSTS.has(host)) return true;
+    return isArtoPaySubdomain && host.includes('sandbox');
   }
+  if (expectedEnv === 'production') {
+    if (host.includes('sandbox')) return false;
+    if (VERIFIED_PRODUCTION_CHECKOUT_HOSTS.has(host)) return true;
+    return isArtoPaySubdomain;
+  }
+  if (
+    VERIFIED_SANDBOX_CHECKOUT_HOSTS.has(host) ||
+    VERIFIED_PRODUCTION_CHECKOUT_HOSTS.has(host)
+  ) {
+    return true;
+  }
+  return isArtoPaySubdomain;
+}
+
+/**
+ * Validates ArtoPay checkout URL strictly against verified official ArtoPay / Ojire checkout domains
+ * separated by mode (sandbox vs production) and produces specific, safe diagnostic error codes
+ * without leaking full URLs or tokens.
+ */
+export function validateArtoPayCheckoutUrl(
+  urlStr: unknown,
+  expectedEnv?: 'sandbox' | 'production'
+): ClientPaymentUrlValidationResult {
+  if (typeof urlStr !== 'string' || !urlStr.trim()) {
+    return {
+      valid: false,
+      code: 'PAYMENT_URL_MISSING',
+      hostname: null,
+      protocol: null,
+      reason: 'Field paymentUrl kosong atau tidak diterima dari server.',
+      userMessage:
+        'URL pembayaran ArtoPay tidak ditemukan pada respons server (PAYMENT_URL_MISSING).',
+    };
+  }
+
+  const trimmed = urlStr.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    const reason = trimmed.startsWith('/')
+      ? 'URL pembayaran berupa path relatif tanpa protocol dan hostname.'
+      : !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+      ? 'URL pembayaran tidak menyertakan protocol (misalnya https://).'
+      : 'Format URL pembayaran tidak valid menurut parser URL standar.';
+    return {
+      valid: false,
+      code: 'PAYMENT_URL_INVALID',
+      hostname: null,
+      protocol: null,
+      reason,
+      userMessage:
+        'Format URL pembayaran ArtoPay tidak valid sehingga pengalihan dibatalkan (PAYMENT_URL_INVALID).',
+    };
+  }
+
+  const hostname = parsed.hostname ? parsed.hostname.toLowerCase() : null;
+  const protocol = parsed.protocol || null;
+
+  if (parsed.username || parsed.password) {
+    return {
+      valid: false,
+      code: 'PAYMENT_URL_INVALID',
+      hostname,
+      protocol,
+      reason: 'URL pembayaran mengandung kredensial tidak valid pada komponen authority.',
+      userMessage:
+        'Format URL pembayaran ArtoPay tidak valid sehingga pengalihan dibatalkan (PAYMENT_URL_INVALID).',
+    };
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return {
+      valid: false,
+      code: 'PAYMENT_URL_PROTOCOL_REJECTED',
+      hostname,
+      protocol,
+      reason: `Protocol "${parsed.protocol}" ditolak. Checkout ArtoPay wajib menggunakan https:.`,
+      userMessage:
+        'Protocol URL pembayaran ArtoPay tidak aman dan ditolak (PAYMENT_URL_PROTOCOL_REJECTED).',
+    };
+  }
+
+  if (!isAllowedArtoPayCheckoutHost(parsed.hostname, expectedEnv)) {
+    const modeLabel =
+      expectedEnv === 'sandbox'
+        ? 'mode sandbox (pay-sandbox.arto-pay.com / pay-sandbox.ojire.com)'
+        : expectedEnv === 'production'
+        ? 'mode production (pay.arto-pay.com / pay.ojire.com)'
+        : 'domain resmi ArtoPay (*.arto-pay.com / pay.ojire.com / pay-sandbox.ojire.com)';
+    return {
+      valid: false,
+      code: 'PAYMENT_URL_HOST_REJECTED',
+      hostname,
+      protocol,
+      reason: `Hostname "${hostname || '(kosong)'}" tidak sesuai dengan ${modeLabel}.`,
+      userMessage:
+        'Domain URL pembayaran ArtoPay tidak termasuk domain resmi yang diizinkan (PAYMENT_URL_HOST_REJECTED).',
+    };
+  }
+
+  return {
+    valid: true,
+    url: trimmed,
+    hostname: parsed.hostname.toLowerCase(),
+    protocol: 'https:',
+  };
+}
+
+export function isSafeArtoPayCheckoutUrl(
+  urlStr: string,
+  expectedEnv?: 'sandbox' | 'production'
+): boolean {
+  return validateArtoPayCheckoutUrl(urlStr, expectedEnv).valid;
 }
 
 export const PaymentModal: React.FC<PaymentModalProps> = ({
@@ -46,6 +199,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   returnedFromGateway = false,
   onClose,
   onPaymentSuccess,
+  onRedirectToPaymentResult,
 }) => {
   const [booking, setBooking] = useState<PaymentDetails | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -60,10 +214,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const [readyPaymentUrl, setReadyPaymentUrl] = useState<string | null>(null);
   const [needsPhoneVerify, setNeedsPhoneVerify] = useState<boolean>(false);
   const [verifyPhoneInput, setVerifyPhoneInput] = useState<string>('');
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
 
   // Synchronous ref lock prevents duplicate create-link API calls on rapid double clicks
   const payRequestInFlightRef = useRef<boolean>(false);
   const redirectFallbackTimerRef = useRef<number | null>(null);
+  const autoRedirectedBookingRef = useRef<string | null>(null);
 
   // Body scroll lock
   useEffect(() => {
@@ -78,7 +235,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   }, [isOpen]);
 
   const loadBookingDetails = useCallback(
-    async (silent = false) => {
+    async (silent = false, syncWithGateway = false) => {
       if (!bookingNumber) return;
       if (!silent) {
         setLoading(true);
@@ -88,13 +245,29 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       setError(null);
 
       try {
+        if (syncWithGateway) {
+          await api.getPaymentStatus(bookingNumber).catch(() => null);
+        }
+
         const data = await api.getPaymentDetails(bookingNumber);
         setBooking(data);
         setTimeLeft(data.secondsLeft ?? 0);
-        if (data.paymentUrl && isSafeArtoPayCheckoutUrl(data.paymentUrl)) {
+        if (data.paymentUrl && isSafeArtoPayCheckoutUrl(data.paymentUrl, data.paymentEnv)) {
           setReadyPaymentUrl(data.paymentUrl);
         } else {
           setReadyPaymentUrl(null);
+        }
+
+        // AUTO-REDIRECT: As soon as backend verifies PAID, move customer seamlessly to /payment/result
+        if (
+          data.paymentStatus === 'paid' &&
+          data.isVerifiedPaid &&
+          onRedirectToPaymentResult &&
+          autoRedirectedBookingRef.current !== data.bookingNumber
+        ) {
+          autoRedirectedBookingRef.current = data.bookingNumber;
+          saveLastPaymentBooking(data.bookingNumber);
+          onRedirectToPaymentResult(data.bookingNumber);
         }
       } catch (err: any) {
         if (!silent) {
@@ -108,7 +281,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         }
       }
     },
-    [bookingNumber]
+    [bookingNumber, onRedirectToPaymentResult]
   );
 
   // Initial load on open & timer cleanup
@@ -121,7 +294,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       setReadyPaymentUrl(null);
       setIsRedirecting(false);
       payRequestInFlightRef.current = false;
-      loadBookingDetails(false);
+      autoRedirectedBookingRef.current = null;
+      loadBookingDetails(false, true);
     }
     return () => {
       if (redirectFallbackTimerRef.current !== null) {
@@ -131,16 +305,28 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     };
   }, [isOpen, bookingNumber, loadBookingDetails]);
 
-  // Real-time backend polling every 6 seconds while waiting for verified ArtoPay webhook
+  // Real-time backend verification polling every 3.5s + instant check when returning to tab
   useEffect(() => {
     if (!isOpen || !bookingNumber || !booking) return;
     if (booking.paymentStatus !== 'pending') return;
 
-    const pollInterval = setInterval(() => {
-      loadBookingDetails(true);
-    }, 6000);
+    const pollInterval = window.setInterval(() => {
+      void loadBookingDetails(true, true);
+    }, 3500);
 
-    return () => clearInterval(pollInterval);
+    const handleTabReturn = () => {
+      if (document.visibilityState === 'visible') {
+        void loadBookingDetails(true, true);
+      }
+    };
+    window.addEventListener('focus', handleTabReturn);
+    document.addEventListener('visibilitychange', handleTabReturn);
+
+    return () => {
+      window.clearInterval(pollInterval);
+      window.removeEventListener('focus', handleTabReturn);
+      document.removeEventListener('visibilitychange', handleTabReturn);
+    };
   }, [isOpen, bookingNumber, booking?.paymentStatus, loadBookingDetails]);
 
   // Countdown timer synced to server paymentExpiresAt
@@ -162,6 +348,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const handlePayNow = async (regenerate = false) => {
     if (!bookingNumber || payRequestInFlightRef.current) return;
 
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setActionError(
+        'Koneksi internet terputus. Hubungkan perangkat ke internet terlebih dahulu untuk melanjutkan pembayaran ArtoPay.'
+      );
+      return;
+    }
+
     payRequestInFlightRef.current = true;
     setIsCreatingLink(true);
     setIsRedirecting(false);
@@ -174,15 +367,25 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         customerPhone: verifyPhoneInput.trim() || undefined,
       });
 
-      const targetUrl = typeof link?.paymentUrl === 'string' ? link.paymentUrl.trim() : '';
-      if (!targetUrl || !isSafeArtoPayCheckoutUrl(targetUrl)) {
-        throw new Error(
-          'URL pembayaran ArtoPay dari server kosong atau tidak valid. Pembayaran tidak dapat dilanjutkan.'
-        );
+      const rawCheckoutUrl = link?.paymentUrl || link?.checkoutUrl;
+      const expectedEnv = link?.paymentEnv || booking?.paymentEnv;
+      const urlCheck = validateArtoPayCheckoutUrl(rawCheckoutUrl, expectedEnv);
+      if (!urlCheck.valid) {
+        // Safe diagnostic log only — never log full payment URL, query params, or tokens
+        console.warn('[PaymentModal] Checkout URL validation failed:', {
+          code: urlCheck.code,
+          protocol: urlCheck.protocol,
+          hostname: urlCheck.hostname,
+          reason: urlCheck.reason,
+        });
+        throw new Error(urlCheck.userMessage);
       }
 
+      const targetUrl = urlCheck.url;
       setReadyPaymentUrl(targetUrl);
       setNeedsPhoneVerify(false);
+      // Persist active booking number before redirecting to ArtoPay so /payment/success resolves cleanly on return
+      saveLastPaymentBooking(bookingNumber);
 
       // Detect embedded iframe context (ArtoPay disallows framing via X-Frame-Options/CSP)
       let isEmbeddedIframe = false;
@@ -226,13 +429,16 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     } catch (err: any) {
       setIsRedirecting(false);
       if (err instanceof ApiRequestError) {
-        if (err.status === 403 || err.code === 'BOOKING_OWNERSHIP_REQUIRED') {
+        if (err.status === 401 || err.status === 403 || err.code === 'BOOKING_OWNERSHIP_REQUIRED') {
           setNeedsPhoneVerify(true);
         }
         if (err.code === 'BOOKING_ALREADY_PAID') {
           void loadBookingDetails(true);
         }
-        setActionError(err.message);
+        const alreadyIncludesCode = err.code && err.message.includes(err.code);
+        setActionError(
+          err.code && !alreadyIncludesCode ? `${err.message} [${err.code}]` : err.message
+        );
       } else {
         setActionError(err?.message || 'Gagal menyiapkan link pembayaran ArtoPay. Silakan coba lagi.');
       }
@@ -251,6 +457,19 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
   const handlePrintReceipt = () => {
     window.print();
+  };
+
+  const handleDownloadInvoicePdf = async () => {
+    if (!booking || !booking.isVerifiedPaid) return;
+    setIsDownloadingPdf(true);
+    setPdfError(null);
+    try {
+      await api.downloadCustomerInvoicePdf(booking.bookingNumber, { mode: 'download' });
+    } catch (err: any) {
+      setPdfError(err?.message || 'Gagal mengunduh Invoice PDF resmi.');
+    } finally {
+      setIsDownloadingPdf(false);
+    }
   };
 
   const formatTimer = (seconds: number) => {
@@ -377,6 +596,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   </div>
                 </div>
 
+                {booking.invoiceNumber && (
+                  <div className="flex justify-between items-center gap-2 py-1 border-b border-slate-200/60">
+                    <span className="text-slate-500">Nomor Invoice</span>
+                    <span className="font-mono text-xs font-bold text-slate-900">
+                      {booking.invoiceNumber}
+                    </span>
+                  </div>
+                )}
+
                 {booking.providerTransactionId && (
                   <div className="flex justify-between items-center gap-2 py-1 border-b border-slate-200/60">
                     <span className="text-slate-500">ID Transaksi ArtoPay</span>
@@ -432,27 +660,53 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   <div>
                     <span className="type-caption text-slate-500 block">Jenis Layanan</span>
                     <strong className="font-semibold text-brand-primary">
-                      {booking.serviceType === 'taxi'
+                      {booking.serviceType === 'travel'
+                        ? `Travel (${booking.travelDetails?.tripType === 'round_trip' ? 'Pulang-Pergi / PP' : 'Sekali Jalan'})`
+                        : booking.serviceType === 'taxi'
                         ? 'Taksi Mobil Listrik'
                         : `Rental Mobil Listrik (${booking.vehicleModel})`}
                     </strong>
                   </div>
                   <div>
-                    <span className="type-caption text-slate-500 block">Kota Layanan</span>
-                    <strong className="font-semibold text-brand-primary">{booking.city}</strong>
-                  </div>
-                  <div>
-                    <span className="type-caption text-slate-500 block">Jadwal Penjemputan</span>
-                    <strong className="font-semibold text-brand-primary num-tabular">
-                      {booking.bookingDate} · Pukul {booking.bookingTime} WIB
+                    <span className="type-caption text-slate-500 block">
+                      {booking.serviceType === 'travel' ? 'Tujuan Travel' : 'Kota Layanan'}
+                    </span>
+                    <strong className="font-semibold text-brand-primary">
+                      {booking.serviceType === 'travel' && booking.travelDetails
+                        ? `${booking.travelDetails.cityName}${booking.travelDetails.provinceName ? `, ${booking.travelDetails.provinceName}` : ''}`
+                        : booking.city}
                     </strong>
                   </div>
                   <div>
                     <span className="type-caption text-slate-500 block">
-                      {booking.serviceType === 'taxi' ? 'Estimasi Jarak' : 'Paket Durasi'}
+                      {booking.serviceType === 'travel' ? 'Jadwal Keberangkatan' : 'Jadwal Penjemputan'}
+                    </span>
+                    <strong className="font-semibold text-brand-primary num-tabular block">
+                      {booking.bookingDate} · Pukul {booking.bookingTime} WIB
+                    </strong>
+                    {booking.serviceType === 'travel' &&
+                      booking.travelDetails?.tripType === 'round_trip' &&
+                      booking.travelDetails.returnDate && (
+                        <span className="text-xs font-semibold text-brand-emerald num-tabular block mt-0.5">
+                          Pulang (PP): {booking.travelDetails.returnDate}
+                          {booking.travelDetails.returnTime
+                            ? ` · ${booking.travelDetails.returnTime} WIB`
+                            : ' · Jam Fleksibel'}
+                        </span>
+                      )}
+                  </div>
+                  <div>
+                    <span className="type-caption text-slate-500 block">
+                      {booking.serviceType === 'travel'
+                        ? 'Penumpang & Jarak Jalan'
+                        : booking.serviceType === 'taxi'
+                        ? 'Estimasi Jarak'
+                        : 'Paket Durasi'}
                     </span>
                     <strong className="font-semibold text-brand-primary num-tabular">
-                      {booking.serviceType === 'taxi'
+                      {booking.serviceType === 'travel' && booking.travelDetails
+                        ? `${booking.travelDetails.passengerCount} Penumpang · ${booking.travelDetails.totalDistanceKm.toFixed(1)} km`
+                        : booking.serviceType === 'taxi'
                         ? `${booking.distanceKm || '-'} km`
                         : `Paket ${booking.durationHours} Jam (Batas ${booking.kmLimit} km)`}
                     </strong>
@@ -481,15 +735,38 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               </div>
             </div>
 
-            {/* Tombol Aksi Kwitansi */}
+            {pdfError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2 print:hidden"
+              >
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{pdfError}</span>
+              </div>
+            )}
+
+            {/* Tombol Aksi Kwitansi & Invoice PDF */}
             <div className="pt-1 flex flex-col sm:flex-row items-center gap-2.5 print:hidden">
               <button
                 type="button"
+                onClick={handleDownloadInvoicePdf}
+                disabled={isDownloadingPdf}
+                className="w-full sm:flex-1 py-3.5 px-5 rounded-xl bg-brand-teal hover:bg-brand-teal-hover text-white type-btn flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs min-h-[46px] disabled:opacity-60"
+              >
+                {isDownloadingPdf ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-brand-lime" />
+                ) : (
+                  <Download className="w-4 h-4 text-brand-lime" />
+                )}
+                <span>{isDownloadingPdf ? 'Menyiapkan PDF...' : 'Download Invoice PDF'}</span>
+              </button>
+              <button
+                type="button"
                 onClick={handlePrintReceipt}
-                className="w-full sm:w-auto px-5 py-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 type-btn-sm flex items-center justify-center gap-2 transition-colors cursor-pointer min-h-[46px]"
+                className="w-full sm:w-auto px-4 py-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 type-btn-sm flex items-center justify-center gap-2 transition-colors cursor-pointer min-h-[46px]"
               >
                 <Printer className="w-4 h-4 text-brand-teal" />
-                <span>Cetak / Simpan PDF</span>
+                <span>Cetak</span>
               </button>
               <button
                 type="button"
@@ -497,10 +774,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   onPaymentSuccess(booking.bookingNumber);
                   onClose();
                 }}
-                className="w-full sm:flex-1 py-3.5 px-5 rounded-xl bg-brand-teal hover:bg-brand-teal-hover text-white type-btn flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs min-h-[46px]"
+                className="w-full sm:w-auto py-3.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white type-btn-sm flex items-center justify-center gap-2 transition-colors cursor-pointer min-h-[46px]"
               >
                 <CheckCircle2 className="w-4 h-4 text-brand-lime" />
-                <span>Lihat Detail Driver &amp; Selesai</span>
+                <span>Detail Driver</span>
               </button>
             </div>
           </div>
@@ -590,15 +867,21 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 <div className="flex justify-between gap-3">
                   <span className="text-slate-500">Layanan</span>
                   <span className="font-semibold text-slate-900 text-right">
-                    {booking.serviceType === 'taxi'
+                    {booking.serviceType === 'travel' && booking.travelDetails
+                      ? `Travel ${booking.travelDetails.tripType === 'round_trip' ? 'Pulang-Pergi (PP)' : 'Sekali Jalan'} · ${booking.travelDetails.passengerCount} Penumpang`
+                      : booking.serviceType === 'taxi'
                       ? `Taksi Listrik (${booking.distanceKm || '-'} km)`
                       : `Rental ${booking.vehicleModel} · ${booking.durationHours} Jam`}
                   </span>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <span className="text-slate-500">Wilayah &amp; Jadwal</span>
+                  <span className="text-slate-500">
+                    {booking.serviceType === 'travel' ? 'Tujuan & Jadwal' : 'Wilayah & Jadwal'}
+                  </span>
                   <span className="font-medium text-slate-900 num-tabular text-right">
-                    {booking.city} · {booking.bookingDate} ({booking.bookingTime} WIB)
+                    {booking.serviceType === 'travel' && booking.travelDetails
+                      ? `${booking.travelDetails.cityName}${booking.travelDetails.provinceName ? `, ${booking.travelDetails.provinceName}` : ''} · ${booking.bookingDate} (${booking.bookingTime} WIB)`
+                      : `${booking.city} · ${booking.bookingDate} (${booking.bookingTime} WIB)`}
                   </span>
                 </div>
                 <div className="flex justify-between gap-3">
@@ -608,7 +891,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   </span>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <span className="text-slate-500 shrink-0">Penjemputan</span>
+                  <span className="text-slate-500 shrink-0">
+                    {booking.serviceType === 'travel' ? 'Keberangkatan' : 'Penjemputan'}
+                  </span>
                   <span className="font-medium text-slate-800 text-right line-clamp-2">
                     {booking.pickupAddress}
                   </span>
@@ -678,6 +963,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   href={readyPaymentUrl}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={() => saveLastPaymentBooking(bookingNumber)}
                   className="w-full py-2.5 px-4 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-display font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors shadow-2xs"
                 >
                   <span>Lanjutkan ke Halaman ArtoPay</span>
@@ -742,7 +1028,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               {!isCancelled && (
                 <button
                   type="button"
-                  onClick={() => loadBookingDetails(true)}
+                  onClick={() => loadBookingDetails(true, true)}
                   disabled={isCheckingStatus}
                   className="w-full py-3 px-4 type-btn-sm text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer min-h-[44px]"
                 >

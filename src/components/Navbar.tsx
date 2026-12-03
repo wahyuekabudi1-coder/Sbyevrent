@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Logo } from './Logo';
 import { LiveryDividerStripe } from './EvLiveryDecals';
-import { Menu, X, Car, Search } from 'lucide-react';
+import { Menu, X, Car, Search, Compass } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallPrompt';
 
 interface NavbarProps {
   onOpenRental: () => void;
+  onOpenTravel: () => void;
   onOpenTracker: () => void;
   onNavigatePage: (page: string) => void;
   currentPage: string;
@@ -12,6 +14,7 @@ interface NavbarProps {
 
 export const Navbar: React.FC<NavbarProps> = ({
   onOpenRental,
+  onOpenTravel,
   onOpenTracker,
   onNavigatePage,
   currentPage
@@ -64,7 +67,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <header
-      className={`sticky top-0 z-40 w-full transition-all duration-200 ${
+      className={`sticky top-0 z-40 w-full pt-[env(safe-area-inset-top)] transition-all duration-200 ${
         isScrolled
           ? 'bg-white/95 backdrop-blur-md shadow-xs border-b border-brand-teal/20'
           : 'bg-white border-b border-slate-100'
@@ -86,12 +89,26 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           {/* Desktop Navigation: Menu Krusial Saja — Manrope 600, 14-15px */}
-          <nav className="hidden lg:flex items-center gap-8">
+          <nav className="hidden lg:flex items-center gap-7">
             <button
               onClick={() => scrollToSection('pricing-section')}
               className="type-nav text-slate-700 hover:text-brand-teal transition-colors cursor-pointer py-2 whitespace-nowrap"
             >
-              Paket &amp; Tarif
+              Rental Mobil
+            </button>
+            <button
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onOpenTravel();
+              }}
+              className={`type-nav inline-flex items-center gap-1.5 transition-colors cursor-pointer py-2 whitespace-nowrap ${
+                currentPage === 'travel-booking'
+                  ? 'text-brand-teal font-bold border-b-2 border-brand-teal'
+                  : 'text-slate-700 hover:text-brand-teal'
+              }`}
+            >
+              <Compass className="w-4 h-4 text-brand-teal shrink-0" />
+              <span>Travel</span>
             </button>
             <button
               onClick={() => scrollToSection('about-section')}
@@ -102,7 +119,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           </nav>
 
           {/* Right Action Buttons: Desktop & Laptop (1024px+) — Manrope 700, 14-15px */}
-          <div className="hidden lg:flex items-center gap-3">
+          <div className="hidden lg:flex items-center gap-2.5">
+            <PWAInstallButton variant="header" />
+
             {/* Cek Booking Button */}
             <button
               onClick={onOpenTracker}
@@ -190,7 +209,18 @@ export const Navbar: React.FC<NavbarProps> = ({
                 onClick={() => scrollToSection('pricing-section')}
                 className="text-left px-3 py-2.5 type-nav text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center cursor-pointer"
               >
-                Paket &amp; Tarif
+                Rental Mobil &amp; Tarif
+              </button>
+
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenTravel();
+                }}
+                className="text-left px-3 py-2.5 type-nav text-slate-800 hover:bg-brand-mint hover:text-brand-teal rounded-lg min-h-[44px] flex items-center gap-2 cursor-pointer"
+              >
+                <Compass className="w-4 h-4 text-brand-teal shrink-0" />
+                <span>Layanan Travel (Jatim &amp; Jateng)</span>
               </button>
 
               <button
@@ -212,8 +242,14 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
             </div>
 
+            {/* Install PWA Quick Action in Mobile Drawer (auto-hides if installed) */}
+            <PWAInstallButton
+              variant="drawer"
+              onAfterAction={() => setMobileMenuOpen(false)}
+            />
+
             {/* Action Button Prioritas Mobile — Manrope 700 */}
-            <div className="pt-2 flex flex-col gap-2">
+            <div className="pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 onClick={() => {
                   setMobileMenuOpen(false);
@@ -223,6 +259,16 @@ export const Navbar: React.FC<NavbarProps> = ({
               >
                 <Car className="w-4 h-4 text-brand-lime shrink-0" />
                 <span>Pesan Rental</span>
+              </button>
+              <button
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenTravel();
+                }}
+                className="w-full py-3.5 px-4 text-center type-btn text-brand-primary bg-brand-lime hover:bg-brand-lime/90 rounded-xl shadow-xs min-h-[48px] flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Compass className="w-4 h-4 text-brand-primary shrink-0" />
+                <span>Pesan Travel</span>
               </button>
             </div>
           </div>

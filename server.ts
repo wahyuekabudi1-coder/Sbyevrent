@@ -88,6 +88,10 @@ app.get('/sitemap.xml', (req, res) => {
 });
 
 // API Routes
+app.use('/api', (_req, res, next) => {
+  res.setHeader('X-SJT-API-Handler', 'local-express');
+  next();
+});
 app.use('/api', apiRouter);
 
 // Guarantee unmatched /api/* routes NEVER fall through to Vite or index.html
@@ -139,7 +143,19 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
+      app.use(
+        express.static(distPath, {
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('sw.js')) {
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+              res.setHeader('Service-Worker-Allowed', '/');
+            } else if (filePath.endsWith('manifest.webmanifest')) {
+              res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+              res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+            }
+          },
+        })
+      );
       app.get('*', (req, res) => {
         if (req.path === '/api' || req.path.startsWith('/api/')) {
           return res.status(404).json({

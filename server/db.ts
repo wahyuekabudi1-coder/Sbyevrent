@@ -355,6 +355,9 @@ export async function initDatabase(): Promise<void> {
       webhook_received_at DATETIME,
       payment_attempt_count INTEGER DEFAULT 0,
       booking_access_token TEXT,
+      invoice_number TEXT,
+      invoice_issued_at DATETIME,
+      invoice_access_token TEXT,
 
       -- Legacy compatibility fields
       admin_confirmed_at DATETIME,
@@ -419,6 +422,142 @@ export async function initDatabase(): Promise<void> {
       status TEXT NOT NULL DEFAULT 'pending',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
+
+    -- =========================================================
+    -- LAYANAN TRAVEL (MODUL TERPISAH DARI RENTAL MOBIL)
+    -- =========================================================
+
+    -- 1. Pengaturan Layanan Travel (Singleton id = 'default')
+    CREATE TABLE IF NOT EXISTS travel_settings (
+      id TEXT PRIMARY KEY,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      service_name TEXT NOT NULL DEFAULT 'Travel Surabaya EV',
+      min_passengers INTEGER NOT NULL DEFAULT 1,
+      max_passengers INTEGER NOT NULL DEFAULT 4,
+      base_fare INTEGER NOT NULL DEFAULT 0,
+      extra_fare INTEGER NOT NULL DEFAULT 0,
+      rate_per_km INTEGER NOT NULL DEFAULT 0,
+      allow_one_way INTEGER NOT NULL DEFAULT 1,
+      allow_round_trip INTEGER NOT NULL DEFAULT 1,
+      booking_terms TEXT,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- 2. Provinsi Tujuan Travel
+    CREATE TABLE IF NOT EXISTS travel_provinces (
+      id TEXT PRIMARY KEY,
+      name TEXT UNIQUE NOT NULL,
+      code TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- 3. Kota / Kabupaten Tujuan Travel (Lokasi Tujuan, Koordinat & Tarif)
+    CREATE TABLE IF NOT EXISTS travel_cities (
+      id TEXT PRIMARY KEY,
+      province_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      office_type TEXT NOT NULL DEFAULT 'Lokasi Tujuan Travel',
+      office_name TEXT NOT NULL,
+      office_address TEXT NOT NULL,
+      office_lat REAL NOT NULL,
+      office_lng REAL NOT NULL,
+      base_fare INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (province_id) REFERENCES travel_provinces(id)
+    );
+
+    -- 4. Rute Jalan Kota/Kabupaten Terhitung OSRM & Persetujuan Admin (Wajib Approved Sebelum Tampil ke Pelanggan)
+    CREATE TABLE IF NOT EXISTS travel_city_routes (
+      id TEXT PRIMARY KEY,
+      city_id TEXT UNIQUE NOT NULL,
+      origin_name TEXT NOT NULL,
+      origin_address TEXT NOT NULL,
+      origin_lat REAL NOT NULL,
+      origin_lng REAL NOT NULL,
+      outbound_distance_km REAL NOT NULL DEFAULT 0,
+      outbound_duration_min INTEGER NOT NULL DEFAULT 0,
+      outbound_geometry TEXT,
+      return_distance_km REAL NOT NULL DEFAULT 0,
+      return_duration_min INTEGER NOT NULL DEFAULT 0,
+      return_geometry TEXT,
+      round_trip_distance_km REAL NOT NULL DEFAULT 0,
+      round_trip_duration_min INTEGER NOT NULL DEFAULT 0,
+      routing_provider TEXT DEFAULT 'osrm-driving',
+      calculated_at DATETIME,
+      approval_status TEXT NOT NULL DEFAULT 'pending',
+      approved_at DATETIME,
+      approved_by TEXT,
+      is_active INTEGER NOT NULL DEFAULT 0,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (city_id) REFERENCES travel_cities(id)
+    );
+
+    -- 5. Jadwal Jam Keberangkatan Travel
+    CREATE TABLE IF NOT EXISTS travel_schedules (
+      id TEXT PRIMARY KEY,
+      departure_time TEXT UNIQUE NOT NULL,
+      label TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- 6. Detail Pemesanan Travel (Terhubung ke bookings.id dengan service_type = 'travel')
+    CREATE TABLE IF NOT EXISTS travel_bookings (
+      id TEXT PRIMARY KEY,
+      booking_id TEXT UNIQUE NOT NULL,
+      booking_number TEXT UNIQUE NOT NULL,
+      origin_name TEXT NOT NULL,
+      origin_address TEXT NOT NULL,
+      origin_lat REAL NOT NULL,
+      origin_lng REAL NOT NULL,
+      province_id TEXT NOT NULL,
+      province_name TEXT NOT NULL,
+      city_id TEXT NOT NULL,
+      city_name TEXT NOT NULL,
+      city_office_name TEXT NOT NULL,
+      district_id TEXT NOT NULL DEFAULT '',
+      district_name TEXT NOT NULL DEFAULT '',
+      district_office_name TEXT NOT NULL DEFAULT '',
+      route_id TEXT NOT NULL,
+      trip_type TEXT NOT NULL,
+      departure_date TEXT NOT NULL,
+      departure_time TEXT NOT NULL,
+      return_date TEXT,
+      return_time TEXT,
+      passenger_count INTEGER NOT NULL,
+      seg1_distance_km REAL NOT NULL DEFAULT 0,
+      seg1_duration_min INTEGER NOT NULL DEFAULT 0,
+      seg2_distance_km REAL NOT NULL DEFAULT 0,
+      seg2_duration_min INTEGER NOT NULL DEFAULT 0,
+      outbound_distance_km REAL NOT NULL DEFAULT 0,
+      outbound_duration_min INTEGER NOT NULL DEFAULT 0,
+      return_distance_km REAL NOT NULL DEFAULT 0,
+      return_duration_min INTEGER NOT NULL DEFAULT 0,
+      total_distance_km REAL NOT NULL DEFAULT 0,
+      total_duration_min INTEGER NOT NULL DEFAULT 0,
+      base_fare INTEGER NOT NULL DEFAULT 0,
+      district_extra_fare INTEGER NOT NULL DEFAULT 0,
+      distance_fare INTEGER NOT NULL DEFAULT 0,
+      one_way_total INTEGER NOT NULL DEFAULT 0,
+      round_trip_total INTEGER NOT NULL DEFAULT 0,
+      final_total_amount INTEGER NOT NULL DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (booking_id) REFERENCES bookings(id)
+    );
+
+    -- 7. Pengaturan Internal Kalkulator Tarif Taksi Admin (TERPISAH TOTAL dari data publik & invoice pelanggan)
+    CREATE TABLE IF NOT EXISTS travel_internal_taxi_settings (
+      id TEXT PRIMARY KEY,
+      taxi_rate_per_km INTEGER NOT NULL DEFAULT 0,
+      default_passengers INTEGER NOT NULL DEFAULT 4,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   // Non-destructive additive migrations for pre-existing databases
@@ -443,6 +582,11 @@ export async function initDatabase(): Promise<void> {
   await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN webhook_received_at DATETIME;`);
   await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN payment_attempt_count INTEGER DEFAULT 0;`);
   await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN booking_access_token TEXT;`);
+  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN invoice_number TEXT;`);
+  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN invoice_issued_at DATETIME;`);
+  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN invoice_access_token TEXT;`);
+  await safeAlterColumn(`ALTER TABLE travel_bookings ADD COLUMN return_date TEXT;`);
+  await safeAlterColumn(`ALTER TABLE travel_bookings ADD COLUMN return_time TEXT;`);
 
   // Recreate partial unique index so cancelled/expired/failed bookings properly release vehicles
   try {
@@ -459,13 +603,18 @@ export async function initDatabase(): Promise<void> {
     console.warn('[DB Index Notice]:', err);
   }
 
-  // Helpful indexes for ArtoPay payment lookup & webhook deduplication
+  // Helpful indexes for ArtoPay payment lookup, webhook deduplication, & Travel lookups
   try {
     await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_payment_ref ON bookings(payment_reference);`);
     await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_payment_link ON bookings(payment_link_id);`);
     await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_provider_tx ON bookings(provider_transaction_id);`);
+    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_service_type ON bookings(service_type);`);
+    await dbAdapter.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_invoice_number ON bookings(invoice_number) WHERE invoice_number IS NOT NULL;`);
     await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_callbacks_ref ON payment_callbacks(reference_code);`);
     await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_callbacks_tx ON payment_callbacks(provider_transaction_id);`);
+    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_travel_cities_province ON travel_cities(province_id);`);
+    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_travel_city_routes_status ON travel_city_routes(approval_status, is_active);`);
+    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_travel_bookings_booking ON travel_bookings(booking_id);`);
   } catch {}
 
   // Backfill legacy records safely without destroying history
@@ -625,6 +774,62 @@ async function seedInitialData() {
         `INSERT OR IGNORE INTO reviews (id, customer_name, location, rating, comment, status, created_at)
          VALUES (?, ?, ?, ?, ?, 'published', ?)`,
         [id, r.name, r.location, r.rating, r.comment, r.date]
+      );
+    }
+  }
+
+  // 6. Seed Travel Service Settings (Singleton — Admin-configurable, zero simulated production prices)
+  const travelSettingsRow = await dbAdapter.get<{ count: number }>(
+    `SELECT count(*) as count FROM travel_settings`
+  );
+  if ((travelSettingsRow?.count || 0) === 0) {
+    await dbAdapter.run(
+      `INSERT OR IGNORE INTO travel_settings (
+        id, is_active, service_name, min_passengers, max_passengers,
+        base_fare, extra_fare, rate_per_km, allow_one_way, allow_round_trip, booking_terms
+      ) VALUES (?, 1, ?, 1, 4, 0, 0, 0, 1, 1, ?)`,
+      [
+        'default',
+        'Travel Surabaya EV',
+        'Titik keberangkatan resmi berada di Surabaya – Terminal Bungurasih (Bungur Ase), WARKOP BJS. Harap hadir minimal 20 menit sebelum jam keberangkatan. Pembayaran diproses otomatis melalui ArtoPay Payment Link.',
+      ]
+    );
+  }
+
+  // 7. Seed Initial Travel Provinces ONLY (Jawa Timur & Jawa Tengah — cities/districts managed by Admin with real verified coordinates & fares)
+  const travelProvincesRow = await dbAdapter.get<{ count: number }>(
+    `SELECT count(*) as count FROM travel_provinces`
+  );
+  if ((travelProvincesRow?.count || 0) === 0) {
+    const initialProvinces: Array<[string, string, string]> = [
+      ['TRV-PROV-JATIM', 'Jawa Timur', 'JATIM'],
+      ['TRV-PROV-JATENG', 'Jawa Tengah', 'JATENG'],
+    ];
+    for (const [id, name, code] of initialProvinces) {
+      await dbAdapter.run(
+        `INSERT OR IGNORE INTO travel_provinces (id, name, code, is_active) VALUES (?, ?, ?, 1)`,
+        [id, name, code]
+      );
+    }
+  }
+
+  // 8. Seed Initial Travel Departure Schedules (Admin-editable)
+  const travelSchedulesRow = await dbAdapter.get<{ count: number }>(
+    `SELECT count(*) as count FROM travel_schedules`
+  );
+  if ((travelSchedulesRow?.count || 0) === 0) {
+    const initialSchedules: Array<[string, string, string, number]> = [
+      ['TRV-SCH-0600', '06:00', 'Pagi (06:00 WIB)', 1],
+      ['TRV-SCH-0900', '09:00', 'Pagi (09:00 WIB)', 2],
+      ['TRV-SCH-1300', '13:00', 'Siang (13:00 WIB)', 3],
+      ['TRV-SCH-1700', '17:00', 'Sore (17:00 WIB)', 4],
+      ['TRV-SCH-2000', '20:00', 'Malam (20:00 WIB)', 5],
+    ];
+    for (const [id, depTime, label, sortOrder] of initialSchedules) {
+      await dbAdapter.run(
+        `INSERT OR IGNORE INTO travel_schedules (id, departure_time, label, is_active, sort_order)
+         VALUES (?, ?, ?, 1, ?)`,
+        [id, depTime, label, sortOrder]
       );
     }
   }

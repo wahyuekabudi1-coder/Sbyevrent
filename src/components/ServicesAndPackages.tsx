@@ -1,16 +1,18 @@
 import React, { useState, useRef } from 'react';
-import { Calendar, CheckCircle2, Info, ChevronLeft, ChevronRight, MoveHorizontal } from 'lucide-react';
+import { Calendar, CheckCircle2, Info, ChevronLeft, ChevronRight, MoveHorizontal, Compass } from 'lucide-react';
 import { LiveryStripe, CornerStrapDecal } from './EvLiveryDecals';
 import { RentalPricingItem } from '../types';
 
 interface ServicesAndPackagesProps {
   pricingList: RentalPricingItem[];
   onOpenRental: (prefill?: { model?: string; hours?: number }) => void;
+  onOpenTravel: () => void;
 }
 
 export const ServicesAndPackages: React.FC<ServicesAndPackagesProps> = ({
   pricingList,
-  onOpenRental
+  onOpenRental,
+  onOpenTravel
 }) => {
   const [selectedModel] = useState<'VinFast VF e34'>('VinFast VF e34');
   const packagesScrollRef = useRef<HTMLDivElement>(null);
@@ -57,8 +59,8 @@ export const ServicesAndPackages: React.FC<ServicesAndPackagesProps> = ({
           </p>
         </div>
 
-        <div className="max-w-3xl mx-auto">
-          {/* KARTU RENTAL MOBIL LISTRIK */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+          {/* KARTU 1: RENTAL MOBIL LISTRIK */}
           <div
             id="rental-section"
             className="relative p-5 sm:p-8 rounded-2xl border-2 border-brand-teal/20 bg-brand-mint/40 flex flex-col justify-between hover:border-brand-teal transition-all shadow-xs overflow-hidden"
@@ -119,6 +121,72 @@ export const ServicesAndPackages: React.FC<ServicesAndPackagesProps> = ({
                 className="w-full py-3.5 px-5 text-center type-btn text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs transition-colors cursor-pointer min-h-[48px] flex items-center justify-center"
               >
                 Pesan Rental Mobil Sekarang
+              </button>
+            </div>
+          </div>
+
+          {/* KARTU 2: LAYANAN TRAVEL (SURABAYA → JATIM & JATENG) */}
+          <div
+            id="travel-section"
+            className="relative p-5 sm:p-8 rounded-2xl border-2 border-brand-primary/20 bg-slate-900 text-white flex flex-col justify-between hover:border-brand-lime transition-all shadow-sm overflow-hidden"
+          >
+            <div className="absolute top-0 right-0 z-10">
+              <CornerStrapDecal label="JATIM & JATENG" />
+            </div>
+            <div className="space-y-5 sm:space-y-6">
+              <div className="flex items-center justify-between">
+                <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-brand-lime text-brand-primary flex items-center justify-center shadow-xs">
+                  <Compass className="w-5 h-5 sm:w-6 sm:h-6" />
+                </div>
+                <span className="type-caption font-semibold text-brand-lime bg-brand-primary px-3 py-1 rounded-lg border border-brand-teal/40 shadow-2xs">
+                  Rute Terverifikasi
+                </span>
+              </div>
+
+              <div>
+                <span className="type-caption font-semibold text-brand-lime uppercase tracking-[0.04em]">
+                  Antar Kota &amp; Kabupaten
+                </span>
+                <h3 className="type-h3 text-white mt-1">
+                  Layanan Travel
+                </h3>
+                <p className="type-body text-slate-300 mt-1.5">
+                  Perjalanan penumpang dari Surabaya menuju berbagai kota/kabupaten di Jawa Timur &amp; Jawa Tengah.
+                </p>
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                <div className="flex items-start gap-2.5 type-body-sm text-slate-200">
+                  <CheckCircle2 className="w-4 h-4 text-brand-lime shrink-0 mt-0.5" />
+                  <span>Titik keberangkatan resmi: Terminal Bungurasih, WARKOP BJS</span>
+                </div>
+                <div className="flex items-start gap-2.5 type-body-sm text-slate-200">
+                  <CheckCircle2 className="w-4 h-4 text-brand-lime shrink-0 mt-0.5" />
+                  <span>Pilihan Sekali Jalan maupun Pulang-Pergi (PP)</span>
+                </div>
+                <div className="flex items-start gap-2.5 type-body-sm text-slate-200">
+                  <CheckCircle2 className="w-4 h-4 text-brand-lime shrink-0 mt-0.5" />
+                  <span>Peta rute jalan riil, jarak &amp; estimasi waktu transparan</span>
+                </div>
+                <div className="flex items-start gap-2.5 type-body-sm text-slate-200">
+                  <CheckCircle2 className="w-4 h-4 text-brand-lime shrink-0 mt-0.5" />
+                  <span>Rincian tarif transparan dihitung otomatis oleh sistem</span>
+                </div>
+                <div className="flex items-start gap-2.5 type-body-sm text-slate-200">
+                  <CheckCircle2 className="w-4 h-4 text-brand-lime shrink-0 mt-0.5" />
+                  <span>Pembayaran aman via ArtoPay &amp; Invoice PDF otomatis</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-6 sm:pt-8">
+              <button
+                type="button"
+                onClick={onOpenTravel}
+                className="w-full py-3.5 px-5 text-center type-btn text-brand-primary bg-brand-lime hover:bg-brand-lime/90 rounded-xl shadow-xs transition-colors cursor-pointer min-h-[48px] flex items-center justify-center gap-2"
+              >
+                <Compass className="w-4 h-4" />
+                <span>Pesan Travel Sekarang</span>
               </button>
             </div>
           </div>

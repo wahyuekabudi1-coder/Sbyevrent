@@ -291,6 +291,12 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
 
   // Submit Order & Buka Konfirmasi Pembayaran ArtoPay
   const handleConfirmAndPay = async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setErrorMsg(
+        'Koneksi internet sedang terputus. Pemesanan Rental dan pembayaran ArtoPay hanya dapat diproses saat perangkat online.'
+      );
+      return;
+    }
     setIsSubmitting(true);
     setErrorMsg(null);
 
@@ -317,9 +323,9 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+    <div className="min-h-screen bg-slate-50 flex flex-col font-sans pb-24 lg:pb-8">
       {/* Top Fixed Header Nav */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-2xs">
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-2xs pt-[env(safe-area-inset-top)]">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <button

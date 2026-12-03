@@ -56,10 +56,31 @@ export type PaymentStatus =
   | 'cancelled'
   | 'refunded';
 
+export interface TravelBookingPaymentSummary {
+  originName: string;
+  provinceName: string;
+  cityName: string;
+  cityOfficeName?: string;
+  tripType: 'one_way' | 'round_trip';
+  returnDate?: string | null;
+  returnTime?: string | null;
+  passengerCount?: number;
+  outboundDistanceKm?: number;
+  outboundDurationMin?: number;
+  returnDistanceKm?: number;
+  returnDurationMin?: number;
+  totalDistanceKm: number;
+  totalDurationMin: number;
+  baseFare?: number;
+  distanceFare?: number;
+  oneWayTotal?: number;
+  roundTripTotal?: number;
+}
+
 export interface Booking {
   id: string;
   booking_number: string;
-  service_type: 'rental' | 'taxi';
+  service_type: 'rental' | 'taxi' | 'travel';
   city: string;
   booking_date: string;
   booking_time: string;
@@ -103,22 +124,45 @@ export interface Booking {
   created_at: string;
   paid_at?: string | null;
   payment_paid_at?: string | null;
+  invoice_number?: string | null;
+  invoice_issued_at?: string | null;
   expires_at?: string | null;
   payment_expires_at?: string | null;
+  // Travel joined fields from admin/bookings
+  travel_origin_name?: string | null;
+  travel_province_name?: string | null;
+  travel_city_name?: string | null;
+  travel_city_office_name?: string | null;
+  travel_trip_type?: 'one_way' | 'round_trip' | null;
+  travel_return_date?: string | null;
+  travel_return_time?: string | null;
+  travel_outbound_distance_km?: number | null;
+  travel_outbound_duration_min?: number | null;
+  travel_return_distance_km?: number | null;
+  travel_return_duration_min?: number | null;
+  travel_total_distance_km?: number | null;
+  travel_total_duration_min?: number | null;
+  travel_base_fare?: number | null;
+  travel_distance_fare?: number | null;
+  travel_one_way_total?: number | null;
+  travel_round_trip_total?: number | null;
 }
 
 export interface PaymentDetails {
   bookingNumber: string;
-  serviceType: 'rental' | 'taxi';
+  serviceType: 'rental' | 'taxi' | 'travel';
   city: string;
   bookingDate: string;
   bookingTime: string;
   vehicleModel: string;
+  plateNumber?: string | null;
+  driverName?: string | null;
   durationHours?: number;
   kmLimit?: number;
   pickupAddress: string;
   dropoffAddress?: string;
   distanceKm?: number;
+  passengerCount?: number;
   customerName: string;
   customerPhone: string;
   totalAmount: number;
@@ -132,6 +176,10 @@ export interface PaymentDetails {
   providerTransactionId: string | null;
   paidAt: string | null;
   paymentPaidAt: string | null;
+  invoiceNumber?: string | null;
+  invoiceIssuedAt?: string | null;
+  hasInvoiceAccess?: boolean;
+  invoiceAccessToken?: string | null;
   paymentStatus: PaymentStatus;
   bookingStatus: string;
   webhookStatus: string;
@@ -144,15 +192,20 @@ export interface PaymentDetails {
   receiptEligible: boolean;
   canRegenerateLink: boolean;
   gatewayConfigured: boolean;
+  paymentEnv?: 'sandbox' | 'production';
+  travelDetails?: TravelBookingPaymentSummary | null;
 }
 
 export interface ArtoPayLinkResponse {
   bookingNumber: string;
   paymentLinkId: string;
   paymentUrl: string;
+  checkoutUrl?: string;
+  returnUrl?: string;
   referenceCode: string;
   expiresAt: string;
   totalAmount: number;
+  paymentEnv?: 'sandbox' | 'production';
 }
 
 export interface AvailabilitySummary {
@@ -169,4 +222,231 @@ export interface CustomerReview {
   comment: string;
   status: 'pending' | 'published';
   created_at: string;
+}
+
+// =========================================================
+// TRAVEL SERVICE DOMAIN TYPES
+// =========================================================
+
+export interface TravelOriginInfo {
+  name: string;
+  shortName?: string;
+  address: string;
+  lat: number;
+  lng: number;
+  locked?: boolean;
+}
+
+export interface TravelSettings {
+  id: string;
+  isActive: boolean;
+  serviceName: string;
+  minPassengers: number;
+  maxPassengers: number;
+  baseFare: number;
+  ratePerKm: number;
+  allowOneWay: boolean;
+  allowRoundTrip: boolean;
+  bookingTerms: string;
+  updatedAt?: string | null;
+}
+
+export interface TravelScheduleItem {
+  id: string;
+  departureTime: string;
+  label: string;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface TravelProvinceItem {
+  id: string;
+  name: string;
+  code: string;
+  isActive: boolean;
+  approvedRouteCount?: number;
+  cityCount?: number;
+}
+
+export interface TravelRouteData {
+  id: string;
+  cityId: string;
+  originName: string;
+  originAddress: string;
+  originLat: number;
+  originLng: number;
+  outboundDistanceKm: number;
+  outboundDurationMin: number;
+  outboundGeometry: Array<[number, number]>;
+  returnDistanceKm: number;
+  returnDurationMin: number;
+  returnGeometry: Array<[number, number]>;
+  roundTripDistanceKm: number;
+  roundTripDurationMin: number;
+  routingProvider: string;
+  calculatedAt: string | null;
+  approvalStatus: 'pending' | 'approved' | 'needs_recalculation';
+  approvedAt: string | null;
+  approvedBy: string | null;
+  isActive: boolean;
+  updatedAt: string | null;
+}
+
+export interface TravelCityItem {
+  id: string;
+  provinceId: string;
+  provinceName?: string;
+  provinceIsActive?: boolean;
+  name: string;
+  officeType: string;
+  officeName: string;
+  officeAddress: string;
+  officeLat: number;
+  officeLng: number;
+  baseFare: number;
+  isActive?: boolean;
+  routeId?: string;
+  outboundDistanceKm?: number;
+  outboundDurationMin?: number;
+  roundTripDistanceKm?: number;
+  roundTripDurationMin?: number;
+  route?: TravelRouteData | null;
+}
+
+export interface TravelConfigResponse {
+  origin: TravelOriginInfo;
+  settings: TravelSettings;
+  schedules: TravelScheduleItem[];
+  provinces: TravelProvinceItem[];
+}
+
+export interface TravelQuoteResult {
+  origin: TravelOriginInfo;
+  destination: {
+    provinceId: string;
+    provinceName: string;
+    cityId: string;
+    cityName: string;
+    cityOfficeType: string;
+    cityOfficeName: string;
+    cityOfficeAddress: string;
+    cityOfficeLat: number;
+    cityOfficeLng: number;
+  };
+  route: {
+    routeId: string;
+    routingProvider: string;
+    outboundDistanceKm: number;
+    outboundDurationMin: number;
+    outboundGeometry: Array<[number, number]>;
+    returnDistanceKm: number;
+    returnDurationMin: number;
+    returnGeometry: Array<[number, number]>;
+    roundTripDistanceKm: number;
+    roundTripDurationMin: number;
+    totalDistanceKm: number;
+    totalDurationMin: number;
+  };
+  schedule: {
+    tripType: 'one_way' | 'round_trip';
+    departureDate: string;
+    departureTime: string;
+    returnDate?: string | null;
+    returnTime?: string | null;
+    passengerCount: number;
+  };
+  fare: {
+    baseFarePerPassenger: number;
+    ratePerKm: number;
+    outboundDistanceFarePerPassenger: number;
+    returnDistanceFarePerPassenger: number;
+    perPassengerOneWay: number;
+    perPassengerReturn: number;
+    passengerCount: number;
+    oneWayTotal: number;
+    returnTotal: number;
+    roundTripTotal: number;
+    baseFareTotal: number;
+    distanceFareTotal: number;
+    finalTotalAmount: number;
+  };
+}
+
+export interface TravelAdminOverview {
+  origin: TravelOriginInfo;
+  settings: TravelSettings;
+  schedules: TravelScheduleItem[];
+  provinces: TravelProvinceItem[];
+  cities: TravelCityItem[];
+  summary: {
+    totalProvinces: number;
+    totalCities: number;
+    approvedRoutes: number;
+    pendingRoutes: number;
+    totalTravelBookings: number;
+    paidTravelBookings: number;
+    travelRevenue: number;
+  };
+}
+
+export interface TravelInternalTaxiRouteItem {
+  cityId: string;
+  provinceId: string;
+  provinceName: string;
+  cityName: string;
+  officeName: string;
+  officeAddress: string;
+  cityIsActive: boolean;
+  hasOsrmRoute: boolean;
+  outboundDistanceKm: number;
+  outboundDurationMin: number;
+  returnDistanceKm: number;
+  returnDurationMin: number;
+  roundTripDistanceKm: number;
+  roundTripDurationMin: number;
+  routingProvider: string | null;
+  approvalStatus: 'pending' | 'approved' | 'needs_recalculation' | null;
+  routeIsActive: boolean;
+  calculatedAt: string | null;
+}
+
+export interface TravelInternalTaxiCalculatorData {
+  settings: {
+    taxiRatePerKm: number;
+    defaultPassengers: number;
+    updatedAt: string | null;
+  };
+  routes: TravelInternalTaxiRouteItem[];
+}
+
+export interface TravelInternalTaxiEstimate {
+  tripType: 'one_way' | 'round_trip';
+  outboundDistanceKm: number;
+  returnDistanceKm: number;
+  totalDistanceKm: number;
+  taxiRatePerKm: number;
+  outboundTaxiFare: number;
+  returnTaxiFare: number;
+  totalTaxiFare: number;
+  passengerCount: number;
+  farePerPassenger: number;
+}
+
+export interface TravelRoutePreviewResult {
+  resolvedLat: number;
+  resolvedLng: number;
+  resolvedAddress: string;
+  route: {
+    outboundDistanceKm: number;
+    outboundDurationMin: number;
+    outboundGeometry: Array<[number, number]>;
+    returnDistanceKm: number;
+    returnDurationMin: number;
+    returnGeometry: Array<[number, number]>;
+    roundTripDistanceKm: number;
+    roundTripDurationMin: number;
+    routingProvider: string;
+    calculatedAt: string;
+  };
+  taxiEstimate: TravelInternalTaxiEstimate;
 }

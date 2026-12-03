@@ -40,7 +40,7 @@ export const CustomerServiceWidget: React.FC<CustomerServiceWidgetProps> = ({
   return (
     <aside
       aria-label="Customer Service Smart Journey"
-      className="fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40 flex flex-col items-end gap-3"
+      className="fixed bottom-[76px] right-3.5 lg:bottom-5 lg:right-5 z-40 flex flex-col items-end gap-3"
     >
       {/* Panel Customer Service Ana */}
       {isOpen && (

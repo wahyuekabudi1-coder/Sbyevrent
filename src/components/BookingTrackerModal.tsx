@@ -236,23 +236,56 @@ export const BookingTrackerModal: React.FC<BookingTrackerModalProps> = ({
               <div className="space-y-2 type-body-sm">
                 <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
                   <span className="text-slate-500">Layanan</span>
-                  <span className="font-semibold text-slate-900 capitalize">
-                    {booking.serviceType === 'taxi' ? 'Taksi' : 'Rental'} Mobil Listrik ({booking.city})
+                  <span className="font-semibold text-slate-900 text-right">
+                    {booking.serviceType === 'travel'
+                      ? `Travel (${booking.travelDetails?.tripType === 'round_trip' ? 'Pulang-Pergi / PP' : 'Sekali Jalan'})`
+                      : `${booking.serviceType === 'taxi' ? 'Taksi' : 'Rental'} Mobil Listrik (${booking.city})`}
                   </span>
                 </div>
-                {booking.vehicleModel && (
-                  <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
-                    <span className="text-slate-500">Model Kendaraan</span>
-                    <span className="font-display font-bold text-slate-900">{booking.vehicleModel}</span>
-                  </div>
-                )}
-                {booking.durationHours && (
-                  <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
-                    <span className="text-slate-500">Paket Durasi</span>
-                    <span className="font-semibold text-slate-900 num-tabular">
-                      {booking.durationHours} Jam (Batas {booking.kmLimit} km)
-                    </span>
-                  </div>
+                {booking.serviceType === 'travel' && booking.travelDetails ? (
+                  <>
+                    <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                      <span className="text-slate-500">Tujuan Travel</span>
+                      <span className="font-display font-bold text-slate-900 text-right">
+                        {booking.travelDetails.cityName}
+                        {booking.travelDetails.provinceName ? `, ${booking.travelDetails.provinceName}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                      <span className="text-slate-500">Penumpang &amp; Jarak</span>
+                      <span className="font-semibold text-slate-900 num-tabular text-right">
+                        {booking.travelDetails.passengerCount} Penumpang · {Number(booking.travelDetails.totalDistanceKm || 0).toFixed(1)} km
+                      </span>
+                    </div>
+                    {booking.travelDetails.tripType === 'round_trip' && booking.travelDetails.returnDate && (
+                      <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                        <span className="text-slate-500">Jadwal Pulang (PP)</span>
+                        <span className="font-semibold text-brand-emerald num-tabular text-right">
+                          {booking.travelDetails.returnDate}
+                          {booking.travelDetails.returnTime
+                            ? ` · ${booking.travelDetails.returnTime} WIB`
+                            : ' · Fleksibel'}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {booking.vehicleModel && (
+                      <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                        <span className="text-slate-500">Model Kendaraan</span>
+                        <span className="font-display font-bold text-slate-900">{booking.vehicleModel}</span>
+                      </div>
+                    )}
+                    {booking.durationHours && (
+                      <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                        <span className="text-slate-500">Paket Durasi</span>
+                        <span className="font-semibold text-slate-900 num-tabular">
+                          {booking.durationHours} Jam (Batas {booking.kmLimit} km)
+                        </span>
+                      </div>
+                    )}
+                  </>
                 )}
                 <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
                   <span className="text-slate-500">Total Tagihan</span>
@@ -269,7 +302,9 @@ export const BookingTrackerModal: React.FC<BookingTrackerModalProps> = ({
                   </div>
                 )}
                 <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
-                  <span className="text-slate-500">Titik Jemput</span>
+                  <span className="text-slate-500">
+                    {booking.serviceType === 'travel' ? 'Keberangkatan' : 'Titik Jemput'}
+                  </span>
                   <span className="font-medium text-slate-900 text-right max-w-[200px] sm:max-w-xs truncate">
                     {booking.pickupAddress}
                   </span>

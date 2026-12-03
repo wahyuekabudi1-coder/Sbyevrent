@@ -4,9 +4,20 @@ import {
   PaymentDetails,
   RentalPricingItem,
   SystemSettings,
+  TravelAdminOverview,
+  TravelCityItem,
+  TravelConfigResponse,
+  TravelInternalTaxiCalculatorData,
+  TravelInternalTaxiEstimate,
+  TravelProvinceItem,
+  TravelQuoteResult,
+  TravelRouteData,
+  TravelRoutePreviewResult,
 } from '../types';
 
 const BOOKING_TOKEN_PREFIX = 'sjt_booking_token_';
+const INVOICE_TOKEN_PREFIX = 'sjt_invoice_token_';
+const LAST_PAYMENT_BOOKING_KEY = 'sjt_last_payment_booking';
 
 /**
  * Resolves the backend API base URL cleanly:
@@ -99,8 +110,27 @@ async function apiRequest<T = any>(
     /^<html[\s>]/i.test(trimmed);
 
   if (looksLikeHtml) {
+    const titleMatch = trimmed.match(/<title[^>]*>([^<]{1,120})<\/title>/i);
+    const htmlTitle = titleMatch ? titleMatch[1].trim() : '';
+    const isProxyWarmup = /warmup|starting|502|503|504/i.test(`${htmlTitle} ${trimmed.slice(0, 600)}`);
+    const isProxyForbidden = /forbidden|403/i.test(htmlTitle);
+    const isAuthCookieRedirect = /__cookie_check|302 found/i.test(`${htmlTitle} ${trimmed.slice(0, 600)}`);
+
+    let diagnosticDetail =
+      'Periksa routing /api pada backend atau konfigurasi vercel.json (SPA index.html fallback).';
+    if (isProxyWarmup) {
+      diagnosticDetail =
+        'Reverse proxy mencegat respons backend menjadi halaman HTML warmup/gateway error (502/503/504).';
+    } else if (isProxyForbidden) {
+      diagnosticDetail =
+        'Reverse proxy mencegat status 403 menjadi halaman HTML Forbidden.';
+    } else if (isAuthCookieRedirect) {
+      diagnosticDetail =
+        'Sesi preview memerlukan muat ulang halaman agar cookie autentikasi kembali aktif.';
+    }
+
     throw new ApiRequestError({
-      message: `Server mengembalikan halaman HTML, bukan JSON pada endpoint ${endpoint} (HTTP ${res.status}). Periksa routing /api pada backend atau konfigurasi vercel.json.`,
+      message: `Server mengembalikan halaman HTML${htmlTitle ? ` ("${htmlTitle}")` : ''}, bukan JSON pada endpoint ${endpoint} (HTTP ${res.status}). ${diagnosticDetail}`,
       status: res.status,
       endpoint,
       code: 'HTML_RESPONSE_RECEIVED',
@@ -156,6 +186,36 @@ async function apiRequest<T = any>(
 }
 
 const bookingTokenMemoryStore = new Map<string, string>();
+const invoiceTokenMemoryStore = new Map<string, string>();
+let lastPaymentBookingMemory = '';
+
+export function saveLastPaymentBooking(bookingNumber?: string | null) {
+  const clean = String(bookingNumber || '').trim().toUpperCase();
+  if (!clean) return;
+  lastPaymentBookingMemory = clean;
+  try {
+    sessionStorage.setItem(LAST_PAYMENT_BOOKING_KEY, clean);
+    localStorage.setItem(LAST_PAYMENT_BOOKING_KEY, clean);
+  } catch {
+    // Fallback to memory store in restricted contexts
+  }
+}
+
+export function getLastPaymentBooking(): string {
+  if (lastPaymentBookingMemory) return lastPaymentBookingMemory;
+  try {
+    const stored =
+      sessionStorage.getItem(LAST_PAYMENT_BOOKING_KEY) ||
+      localStorage.getItem(LAST_PAYMENT_BOOKING_KEY) ||
+      '';
+    if (stored) {
+      lastPaymentBookingMemory = stored.trim().toUpperCase();
+    }
+    return lastPaymentBookingMemory;
+  } catch {
+    return '';
+  }
+}
 
 export function saveBookingAccessToken(bookingNumber: string, token?: string) {
   if (!bookingNumber || !token) return;
@@ -163,6 +223,7 @@ export function saveBookingAccessToken(bookingNumber: string, token?: string) {
   bookingTokenMemoryStore.set(key, token);
   try {
     sessionStorage.setItem(`${BOOKING_TOKEN_PREFIX}${key}`, token);
+    localStorage.setItem(`${BOOKING_TOKEN_PREFIX}${key}`, token);
   } catch {
     // Memory store still holds the token in restricted/private iframe contexts
   }
@@ -176,6 +237,7 @@ export function getBookingAccessToken(bookingNumber: string): string {
   try {
     const stored =
       sessionStorage.getItem(`${BOOKING_TOKEN_PREFIX}${key}`) ||
+      localStorage.getItem(`${BOOKING_TOKEN_PREFIX}${key}`) ||
       sessionStorage.getItem(`${BOOKING_TOKEN_PREFIX}${bookingNumber}`) ||
       '';
     if (stored) {
@@ -185,6 +247,110 @@ export function getBookingAccessToken(bookingNumber: string): string {
   } catch {
     return '';
   }
+}
+
+export function saveInvoiceAccessToken(bookingNumber: string, token?: string) {
+  if (!bookingNumber || !token) return;
+  const key = bookingNumber.trim().toUpperCase();
+  invoiceTokenMemoryStore.set(key, token);
+  try {
+    sessionStorage.setItem(`${INVOICE_TOKEN_PREFIX}${key}`, token);
+    localStorage.setItem(`${INVOICE_TOKEN_PREFIX}${key}`, token);
+  } catch {
+    // Fallback to memory store
+  }
+}
+
+export function getInvoiceAccessToken(bookingNumber: string): string {
+  if (!bookingNumber) return '';
+  const key = bookingNumber.trim().toUpperCase();
+  const memToken = invoiceTokenMemoryStore.get(key);
+  if (memToken) return memToken;
+  try {
+    const stored =
+      sessionStorage.getItem(`${INVOICE_TOKEN_PREFIX}${key}`) ||
+      localStorage.getItem(`${INVOICE_TOKEN_PREFIX}${key}`) ||
+      '';
+    if (stored) {
+      invoiceTokenMemoryStore.set(key, stored);
+    }
+    return stored;
+  } catch {
+    return '';
+  }
+}
+
+async function fetchPdfBlob(
+  endpoint: string,
+  headers: Record<string, string>,
+  fallbackError: string
+): Promise<{ blob: Blob; filename: string; invoiceNumber: string | null }> {
+  const url = buildApiUrl(endpoint);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/pdf, application/json',
+        ...headers,
+      },
+    });
+  } catch (networkErr: any) {
+    throw new ApiRequestError({
+      message: `Gagal terhubung ke server untuk mengunduh Invoice PDF: ${networkErr?.message || 'Koneksi terputus'}.`,
+      status: 0,
+      endpoint,
+      code: 'NETWORK_ERROR',
+    });
+  }
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!res.ok || !contentType.includes('application/pdf')) {
+    const rawText = await res.text();
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = null;
+    }
+    throw new ApiRequestError({
+      message:
+        parsed?.message ||
+        `${fallbackError} (HTTP ${res.status}${contentType ? `, ${contentType}` : ''})`,
+      status: res.status,
+      endpoint,
+      code: parsed?.code || 'PDF_DOWNLOAD_FAILED',
+      contentType,
+    });
+  }
+
+  const blob = await res.blob();
+  const disposition = res.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename="?([^";\n]+)"?/i);
+  const invoiceNumber = res.headers.get('x-invoice-number');
+  const filename =
+    (match && match[1]) ||
+    `Invoice-${(invoiceNumber || 'SurabayaEVRent').replace(/[^A-Z0-9-]/gi, '')}.pdf`;
+
+  return { blob, filename, invoiceNumber };
+}
+
+function triggerBlobFileAction(blob: Blob, filename: string, mode: 'download' | 'view' = 'download') {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  if (mode === 'view') {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  } else {
+    link.download = filename;
+  }
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(objectUrl);
+  }, 60_000);
 }
 
 export const api = {
@@ -287,10 +453,17 @@ export const api = {
   },
 
   async getPaymentDetails(bookingNumber: string): Promise<PaymentDetails> {
-    const endpoint = `/api/payment/${encodeURIComponent(bookingNumber)}`;
+    const normalizedBookingNumber = bookingNumber.trim().toUpperCase();
+    const endpoint = `/api/payment/${encodeURIComponent(normalizedBookingNumber)}`;
+    const headers: Record<string, string> = {};
+    const bookingToken = getBookingAccessToken(normalizedBookingNumber);
+    const invoiceToken = getInvoiceAccessToken(normalizedBookingNumber);
+    if (bookingToken) headers['x-booking-token'] = bookingToken;
+    if (invoiceToken) headers['x-invoice-token'] = invoiceToken;
+
     const json = await apiRequest<{ success: boolean; booking: PaymentDetails }>(
       endpoint,
-      {},
+      { headers },
       'Gagal memuat info pembayaran'
     );
     if (!json?.booking) {
@@ -301,6 +474,9 @@ export const api = {
         code: 'INCOMPLETE_PAYMENT_DETAILS',
       });
     }
+    if (json.booking.invoiceAccessToken) {
+      saveInvoiceAccessToken(json.booking.bookingNumber, json.booking.invoiceAccessToken);
+    }
     return json.booking;
   },
 
@@ -308,13 +484,14 @@ export const api = {
     bookingNumber: string,
     options?: { regenerate?: boolean; customerPhone?: string }
   ): Promise<ArtoPayLinkResponse> {
-    const token = getBookingAccessToken(bookingNumber);
+    const normalizedBookingNumber = bookingNumber.trim().toUpperCase();
+    const token = getBookingAccessToken(normalizedBookingNumber);
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) {
       headers['x-booking-token'] = token;
     }
 
-    const endpoint = `/api/payments/${encodeURIComponent(bookingNumber)}/create-link`;
+    const endpoint = `/api/payments/${encodeURIComponent(normalizedBookingNumber)}/create-link`;
     const json = await apiRequest<{ success: boolean; data: ArtoPayLinkResponse }>(
       endpoint,
       {
@@ -341,13 +518,81 @@ export const api = {
   },
 
   async getPaymentStatus(bookingNumber: string) {
-    const endpoint = `/api/payments/${encodeURIComponent(bookingNumber)}/status`;
+    const normalizedBookingNumber = bookingNumber.trim().toUpperCase();
+    const endpoint = `/api/payments/${encodeURIComponent(normalizedBookingNumber)}/status`;
     const json = await apiRequest<{ success: boolean; data: any }>(
       endpoint,
       {},
       'Gagal memeriksa status pembayaran'
     );
     return json.data;
+  },
+
+  async verifyInvoiceAccess(bookingNumber: string, customerPhone: string) {
+    const normalizedBookingNumber = bookingNumber.trim().toUpperCase();
+    const endpoint = `/api/invoices/${encodeURIComponent(normalizedBookingNumber)}/verify-access`;
+    const json = await apiRequest<{
+      success: boolean;
+      data: {
+        bookingNumber: string;
+        invoiceNumber: string;
+        invoiceIssuedAt: string;
+        invoiceAccessToken: string;
+      };
+    }>(
+      endpoint,
+      {
+        method: 'POST',
+        body: JSON.stringify({ customerPhone }),
+      },
+      'Gagal memverifikasi kepemilikan invoice'
+    );
+    if (json?.data?.invoiceAccessToken) {
+      saveInvoiceAccessToken(json.data.bookingNumber, json.data.invoiceAccessToken);
+    }
+    return json.data;
+  },
+
+  async downloadCustomerInvoicePdf(
+    bookingNumber: string,
+    options?: { overrideToken?: string; mode?: 'download' | 'view' }
+  ) {
+    const normalizedBookingNumber = bookingNumber.trim().toUpperCase();
+    const headers: Record<string, string> = {};
+    const invoiceToken = options?.overrideToken || getInvoiceAccessToken(normalizedBookingNumber);
+    const bookingToken = getBookingAccessToken(normalizedBookingNumber);
+    if (invoiceToken) headers['x-invoice-token'] = invoiceToken;
+    if (bookingToken) headers['x-booking-token'] = bookingToken;
+
+    const mode = options?.mode || 'download';
+    const endpoint = `/api/invoices/${encodeURIComponent(normalizedBookingNumber)}/pdf${
+      mode === 'view' ? '?view=1' : ''
+    }`;
+    const { blob, filename, invoiceNumber } = await fetchPdfBlob(
+      endpoint,
+      headers,
+      'Gagal mengunduh Invoice PDF resmi'
+    );
+    triggerBlobFileAction(blob, filename, mode);
+    return { filename, invoiceNumber };
+  },
+
+  async downloadAdminInvoicePdf(
+    adminPin: string,
+    bookingNumber: string,
+    mode: 'download' | 'view' = 'download'
+  ) {
+    const normalizedBookingNumber = bookingNumber.trim().toUpperCase();
+    const endpoint = `/api/admin/invoices/${encodeURIComponent(normalizedBookingNumber)}/pdf${
+      mode === 'view' ? '?view=1' : ''
+    }`;
+    const { blob, filename, invoiceNumber } = await fetchPdfBlob(
+      endpoint,
+      { 'x-admin-key': adminPin },
+      'Gagal mengunduh Invoice PDF admin'
+    );
+    triggerBlobFileAction(blob, filename, mode);
+    return { filename, invoiceNumber };
   },
 
   async trackBooking(bookingNumber: string) {
@@ -640,5 +885,374 @@ export const api = {
       },
       'Gagal menghapus ulasan'
     );
+  },
+
+  // =========================================================
+  // TRAVEL SERVICE APIS (CUSTOMER + ADMIN)
+  // =========================================================
+  async getTravelConfig(): Promise<TravelConfigResponse> {
+    const json = await apiRequest<{ success: boolean; data: TravelConfigResponse }>(
+      '/api/travel/config',
+      {},
+      'Gagal memuat konfigurasi layanan Travel'
+    );
+    return json.data;
+  },
+
+  async getTravelProvinces(): Promise<TravelProvinceItem[]> {
+    const json = await apiRequest<{ success: boolean; data: TravelProvinceItem[] }>(
+      '/api/travel/provinces',
+      {},
+      'Gagal memuat daftar provinsi tujuan'
+    );
+    return json.data;
+  },
+
+  async getTravelCities(provinceId: string): Promise<TravelCityItem[]> {
+    const json = await apiRequest<{ success: boolean; data: TravelCityItem[] }>(
+      `/api/travel/cities?provinceId=${encodeURIComponent(provinceId)}`,
+      {},
+      'Gagal memuat daftar kota/kabupaten tujuan'
+    );
+    return json.data;
+  },
+
+  async getTravelQuote(payload: {
+    provinceId: string;
+    cityId: string;
+    tripType: 'one_way' | 'round_trip';
+    departureDate: string;
+    departureTime: string;
+    returnDate?: string;
+    returnTime?: string;
+    passengerCount: number;
+  }): Promise<TravelQuoteResult> {
+    const json = await apiRequest<{ success: boolean; data: TravelQuoteResult }>(
+      '/api/travel/quote',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      'Gagal menghitung rute dan tarif Travel'
+    );
+    return json.data;
+  },
+
+  async createTravelBooking(payload: {
+    provinceId: string;
+    cityId: string;
+    tripType: 'one_way' | 'round_trip';
+    departureDate: string;
+    departureTime: string;
+    returnDate?: string;
+    returnTime?: string;
+    passengerCount: number;
+    customerName: string;
+    customerPhone: string;
+    customerEmail?: string;
+    notes?: string;
+  }) {
+    const json = await apiRequest<{ success: boolean; data: any }>(
+      '/api/bookings/travel',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      'Gagal membuat pemesanan Travel'
+    );
+    if (!json?.data?.bookingNumber) {
+      throw new ApiRequestError({
+        message: 'Respons pembuatan booking Travel dari server tidak lengkap.',
+        status: 502,
+        endpoint: '/api/bookings/travel',
+        code: 'INCOMPLETE_BOOKING_RESPONSE',
+      });
+    }
+    if (json.data.bookingAccessToken) {
+      saveBookingAccessToken(json.data.bookingNumber, json.data.bookingAccessToken);
+    }
+    return json.data;
+  },
+
+  // Admin Travel Management APIs
+  async getAdminTravelOverview(adminPin: string): Promise<TravelAdminOverview> {
+    const json = await apiRequest<{ success: boolean; data: TravelAdminOverview }>(
+      '/api/admin/travel/overview',
+      { headers: { 'x-admin-key': adminPin } },
+      'Gagal memuat data Manajemen Travel'
+    );
+    return json.data;
+  },
+
+  async geocodeAdminTravelLocation(
+    adminPin: string,
+    query: string
+  ): Promise<Array<{ displayName: string; lat: number; lng: number }>> {
+    const json = await apiRequest<{
+      success: boolean;
+      data: Array<{ displayName: string; lat: number; lng: number }>;
+    }>(
+      `/api/admin/travel/geocode?q=${encodeURIComponent(query)}`,
+      { headers: { 'x-admin-key': adminPin } },
+      'Gagal mencari lokasi pada OpenStreetMap'
+    );
+    return json.data;
+  },
+
+  async reverseGeocodeAdminTravelLocation(
+    adminPin: string,
+    lat: number,
+    lng: number
+  ): Promise<{ lat: number; lng: number; displayName: string | null; shortName: string | null }> {
+    const json = await apiRequest<{
+      success: boolean;
+      data: { lat: number; lng: number; displayName: string | null; shortName: string | null };
+    }>(
+      `/api/admin/travel/reverse-geocode?lat=${encodeURIComponent(String(lat))}&lng=${encodeURIComponent(String(lng))}`,
+      { headers: { 'x-admin-key': adminPin } },
+      'Gagal memuat alamat dari koordinat'
+    );
+    return json.data;
+  },
+
+  async updateAdminTravelSettings(adminPin: string, payload: any) {
+    return apiRequest(
+      '/api/admin/travel/settings',
+      {
+        method: 'PUT',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify(payload),
+      },
+      'Gagal menyimpan pengaturan Travel'
+    );
+  },
+
+  async updateAdminTravelMinPassengers(adminPin: string, minPassengers: number) {
+    return apiRequest<{
+      success: boolean;
+      message: string;
+      data: TravelAdminOverview['settings'];
+    }>(
+      '/api/admin/travel/settings/min-passengers',
+      {
+        method: 'PATCH',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify({ minPassengers }),
+      },
+      'Gagal menyimpan jumlah minimal penumpang Travel'
+    );
+  },
+
+  async addAdminTravelSchedule(adminPin: string, payload: { departureTime: string; label: string; sortOrder?: number }) {
+    return apiRequest(
+      '/api/admin/travel/schedules',
+      {
+        method: 'POST',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify(payload),
+      },
+      'Gagal menambah jadwal keberangkatan'
+    );
+  },
+
+  async updateAdminTravelSchedule(adminPin: string, id: string, payload: any) {
+    return apiRequest(
+      `/api/admin/travel/schedules/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify(payload),
+      },
+      'Gagal memperbarui jadwal keberangkatan'
+    );
+  },
+
+  async deleteAdminTravelSchedule(adminPin: string, id: string) {
+    return apiRequest(
+      `/api/admin/travel/schedules/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        headers: { 'x-admin-key': adminPin },
+      },
+      'Gagal menghapus jadwal keberangkatan'
+    );
+  },
+
+  async addAdminTravelProvince(adminPin: string, payload: { name: string; code?: string; isActive?: boolean }) {
+    return apiRequest(
+      '/api/admin/travel/provinces',
+      {
+        method: 'POST',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify(payload),
+      },
+      'Gagal menambahkan provinsi'
+    );
+  },
+
+  async updateAdminTravelProvince(adminPin: string, id: string, payload: any) {
+    return apiRequest(
+      `/api/admin/travel/provinces/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify(payload),
+      },
+      'Gagal memperbarui provinsi'
+    );
+  },
+
+  async deleteAdminTravelProvince(adminPin: string, id: string) {
+    return apiRequest(
+      `/api/admin/travel/provinces/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        headers: { 'x-admin-key': adminPin },
+      },
+      'Gagal menghapus provinsi'
+    );
+  },
+
+  async addAdminTravelCity(adminPin: string, payload: any) {
+    return apiRequest<{ success: boolean; message: string; routingWarning?: string | null; data: any }>(
+      '/api/admin/travel/cities',
+      {
+        method: 'POST',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify(payload),
+      },
+      'Gagal menambahkan Kota/Kabupaten'
+    );
+  },
+
+  async updateAdminTravelCity(adminPin: string, id: string, payload: any) {
+    return apiRequest<{ success: boolean; message: string; routingWarning?: string | null; data?: any }>(
+      `/api/admin/travel/cities/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify(payload),
+      },
+      'Gagal memperbarui Kota/Kabupaten'
+    );
+  },
+
+  async deleteAdminTravelCity(adminPin: string, id: string) {
+    return apiRequest(
+      `/api/admin/travel/cities/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        headers: { 'x-admin-key': adminPin },
+      },
+      'Gagal menghapus Kota/Kabupaten'
+    );
+  },
+
+  async calculateAdminTravelRoute(adminPin: string, cityId: string): Promise<{ message: string; data: TravelRouteData }> {
+    return apiRequest<{ success: boolean; message: string; data: TravelRouteData }>(
+      `/api/admin/travel/cities/${encodeURIComponent(cityId)}/calculate-route`,
+      {
+        method: 'POST',
+        headers: { 'x-admin-key': adminPin },
+      },
+      'Perhitungan rute jalan belum tersedia'
+    );
+  },
+
+  async approveAdminTravelRoute(adminPin: string, cityId: string) {
+    return apiRequest(
+      `/api/admin/travel/cities/${encodeURIComponent(cityId)}/approve-route`,
+      {
+        method: 'POST',
+        headers: { 'x-admin-key': adminPin },
+      },
+      'Gagal menyetujui dan mengaktifkan rute'
+    );
+  },
+
+  async deactivateAdminTravelRoute(adminPin: string, cityId: string) {
+    return apiRequest(
+      `/api/admin/travel/cities/${encodeURIComponent(cityId)}/deactivate-route`,
+      {
+        method: 'POST',
+        headers: { 'x-admin-key': adminPin },
+      },
+      'Gagal menonaktifkan rute'
+    );
+  },
+
+  async getAdminTravelInternalTaxiCalculator(adminPin: string): Promise<TravelInternalTaxiCalculatorData> {
+    const json = await apiRequest<{ success: boolean; data: TravelInternalTaxiCalculatorData }>(
+      '/api/admin/travel/internal-taxi-calculator',
+      { headers: { 'x-admin-key': adminPin } },
+      'Gagal memuat data Kalkulator Tarif Taksi internal'
+    );
+    return json.data;
+  },
+
+  async updateAdminTravelInternalTaxiSettings(
+    adminPin: string,
+    payload: { taxiRatePerKm: number; defaultPassengers: number }
+  ) {
+    return apiRequest<{
+      success: boolean;
+      message: string;
+      data: { taxiRatePerKm: number; defaultPassengers: number; updatedAt: string };
+    }>(
+      '/api/admin/travel/internal-taxi-calculator/settings',
+      {
+        method: 'PUT',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify(payload),
+      },
+      'Gagal menyimpan pengaturan tarif taksi internal'
+    );
+  },
+
+  async previewAdminTravelRoute(
+    adminPin: string,
+    payload: {
+      address?: string;
+      cityName?: string;
+      provinceName?: string;
+      lat?: number | null;
+      lng?: number | null;
+      tripType?: 'one_way' | 'round_trip';
+      taxiRatePerKm?: number;
+      passengerCount?: number;
+    }
+  ): Promise<TravelRoutePreviewResult> {
+    const json = await apiRequest<{ success: boolean; data: TravelRoutePreviewResult }>(
+      '/api/admin/travel/routes/preview-calculate',
+      {
+        method: 'POST',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify(payload),
+      },
+      'Gagal menghitung rute OSRM'
+    );
+    return json.data;
+  },
+
+  async calculateAdminInternalTaxiFare(
+    adminPin: string,
+    payload: {
+      outboundDistanceKm: number;
+      returnDistanceKm: number;
+      tripType: 'one_way' | 'round_trip';
+      taxiRatePerKm: number;
+      passengerCount: number;
+    }
+  ): Promise<TravelInternalTaxiEstimate> {
+    const json = await apiRequest<{ success: boolean; data: TravelInternalTaxiEstimate }>(
+      '/api/admin/travel/internal-taxi-calculator/calculate',
+      {
+        method: 'POST',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify(payload),
+      },
+      'Gagal menghitung tarif taksi internal'
+    );
+    return json.data;
   },
 };

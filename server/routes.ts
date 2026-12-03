@@ -3,6 +3,8 @@ import crypto from 'crypto';
 import { dbAdapter, dbTransaction, ensureDatabaseReady, getDatabaseMode, isPersistentDatabase } from './db.ts';
 import {
   ArtoPayError,
+  SafePaymentUrlDiagnostic,
+  buildPaymentResultReturnUrl,
   cancelArtoPayPaymentLink,
   createArtoPayPaymentLink,
   getArtoPayPaymentLinkDetail,
@@ -11,6 +13,8 @@ import {
   verifyArtoPayWebhookSignature,
 } from './artopay.ts';
 import { createRateLimiter } from './rateLimit.ts';
+import { generateInvoicePdfBuffer, ServerInvoiceData } from './invoicePdf.ts';
+import { createTravelRouter } from './travelRoutes.ts';
 
 export const apiRouter = express.Router();
 
@@ -142,16 +146,241 @@ function formatWebhookPaymentMethod(data: any): string {
   return method || bank || 'ArtoPay';
 }
 
+// Helper: Deterministic 1-to-1 unique invoice number per booking (prevents duplicate invoices)
+function buildInvoiceNumber(bookingNumber: string): string {
+  const clean = String(bookingNumber || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  return `INV-${clean}`;
+}
+
+// Helper: Extract safe HTTP(S) origin from request headers (never trusts malformed hosts)
+function getSafeRequestOrigin(req: Request): string | undefined {
+  const protoRaw = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const hostRaw = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim();
+  if (!hostRaw || /[\s/@\\]/.test(hostRaw)) return undefined;
+  const proto = protoRaw === 'http' ? 'http' : 'https';
+  try {
+    const parsed = new URL(`${proto}://${hostRaw}`);
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+// Helper: Look up a booking by booking_number, payment_reference (incl. retry -A2), payment_link_id, or id
+async function findBookingByPaymentIdentifier(rawIdentifier: string): Promise<any | undefined> {
+  const raw = String(rawIdentifier || '').trim();
+  if (!raw) return undefined;
+  const upper = raw.toUpperCase();
+  const baseUpper = upper.replace(/-A\d+$/, '');
+
+  return dbAdapter.get<any>(
+    `SELECT b.*,
+            v.model as vehicle_model_name,
+            v.plate_number as real_plate_number,
+            COALESCE(v.driver_name, d.name) as resolved_driver_name,
+            p.price as official_price,
+            tb.origin_name as trv_origin_name,
+            tb.province_name as trv_province_name,
+            tb.city_name as trv_city_name,
+            tb.city_office_name as trv_city_office_name,
+            tb.trip_type as trv_trip_type,
+            tb.return_date as trv_return_date,
+            tb.return_time as trv_return_time,
+            tb.passenger_count as trv_passenger_count,
+            tb.outbound_distance_km as trv_outbound_distance_km,
+            tb.outbound_duration_min as trv_outbound_duration_min,
+            tb.return_distance_km as trv_return_distance_km,
+            tb.return_duration_min as trv_return_duration_min,
+            tb.total_distance_km as trv_total_distance_km,
+            tb.total_duration_min as trv_total_duration_min,
+            tb.base_fare as trv_base_fare,
+            tb.distance_fare as trv_distance_fare,
+            tb.one_way_total as trv_one_way_total,
+            tb.round_trip_total as trv_round_trip_total
+     FROM bookings b
+     LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
+     LEFT JOIN drivers d ON b.assigned_driver_id = d.id
+     LEFT JOIN rental_pricing p ON (p.vehicle_model = b.vehicle_model AND p.city = b.city AND p.duration_hours = b.duration_hours)
+     LEFT JOIN travel_bookings tb ON tb.booking_id = b.id
+     WHERE b.booking_number = ?
+        OR b.payment_reference = ?
+        OR b.booking_number = ?
+        OR b.payment_link_id = ?
+        OR b.id = ?
+     LIMIT 1`,
+    [upper, upper, baseUpper, raw, raw]
+  );
+}
+
+// Helper: Idempotently ensure paid bookings always have invoice_number, invoice_issued_at, and invoice_access_token
+// CRITICAL: Never runs on unpaid bookings.
+async function ensurePaidInvoiceMetadata(booking: any): Promise<{
+  invoiceNumber: string;
+  invoiceIssuedAt: string;
+  invoiceAccessToken: string;
+}> {
+  if (!booking || booking.payment_status !== 'paid') {
+    throw new Error('INVOICE_NOT_AVAILABLE_UNPAID');
+  }
+
+  const invoiceNumber = booking.invoice_number || buildInvoiceNumber(booking.booking_number);
+  const invoiceIssuedAt =
+    booking.invoice_issued_at || booking.payment_paid_at || booking.paid_at || new Date().toISOString();
+  const invoiceAccessToken =
+    booking.invoice_access_token || crypto.randomBytes(32).toString('hex');
+
+  if (!booking.invoice_number || !booking.invoice_issued_at || !booking.invoice_access_token) {
+    await dbAdapter.run(
+      `UPDATE bookings
+       SET invoice_number = COALESCE(invoice_number, ?),
+           invoice_issued_at = COALESCE(invoice_issued_at, ?),
+           invoice_access_token = COALESCE(invoice_access_token, ?),
+           updated_at = ?
+       WHERE id = ? AND payment_status = 'paid'`,
+      [invoiceNumber, invoiceIssuedAt, invoiceAccessToken, new Date().toISOString(), booking.id]
+    );
+
+    const refreshed = await dbAdapter.get<{
+      invoice_number: string | null;
+      invoice_issued_at: string | null;
+      invoice_access_token: string | null;
+    }>(
+      `SELECT invoice_number, invoice_issued_at, invoice_access_token FROM bookings WHERE id = ?`,
+      [booking.id]
+    );
+
+    return {
+      invoiceNumber: refreshed?.invoice_number || invoiceNumber,
+      invoiceIssuedAt: refreshed?.invoice_issued_at || invoiceIssuedAt,
+      invoiceAccessToken: refreshed?.invoice_access_token || invoiceAccessToken,
+    };
+  }
+
+  return {
+    invoiceNumber,
+    invoiceIssuedAt,
+    invoiceAccessToken,
+  };
+}
+
+// Helper: Check if caller holds a valid booking_access_token or invoice_access_token (timing-safe)
+function hasValidBookingOwnershipToken(
+  booking: { booking_access_token?: string | null; invoice_access_token?: string | null },
+  req: Request
+): boolean {
+  const candidates = [
+    String(req.headers['x-invoice-token'] || '').trim(),
+    String(req.headers['x-booking-token'] || '').trim(),
+    typeof req.query.token === 'string' ? req.query.token.trim() : '',
+  ].filter(Boolean);
+
+  if (candidates.length === 0) return false;
+
+  for (const candidate of candidates) {
+    if (booking.invoice_access_token && safeStringEqual(candidate, booking.invoice_access_token)) {
+      return true;
+    }
+    if (booking.booking_access_token && safeStringEqual(candidate, booking.booking_access_token)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Helper: Build authoritative server-side invoice payload strictly from DB transaction data
+function buildServerInvoiceData(
+  booking: any,
+  invoiceNumber: string,
+  invoiceIssuedAt: string
+): ServerInvoiceData {
+  const totalAmount = Number(booking.total_amount) || 0;
+  const travelDetails =
+    booking.service_type === 'travel' && (booking.trv_city_name || booking.city)
+      ? {
+          originName: booking.trv_origin_name || booking.pickup_address || '-',
+          provinceName: booking.trv_province_name || '-',
+          cityName: booking.trv_city_name || booking.city || '-',
+          cityOfficeName: booking.trv_city_office_name || '-',
+          tripType: booking.trv_trip_type || 'one_way',
+          returnDate: booking.trv_trip_type === 'round_trip' ? booking.trv_return_date || null : null,
+          returnTime: booking.trv_trip_type === 'round_trip' ? booking.trv_return_time || null : null,
+          passengerCount: Number(booking.trv_passenger_count || booking.passenger_count || 1),
+          outboundDistanceKm: Number(booking.trv_outbound_distance_km || 0),
+          outboundDurationMin: Number(booking.trv_outbound_duration_min || 0),
+          returnDistanceKm: Number(booking.trv_return_distance_km || 0),
+          returnDurationMin: Number(booking.trv_return_duration_min || 0),
+          totalDistanceKm: Number(booking.trv_total_distance_km || booking.distance_km || 0),
+          totalDurationMin: Number(booking.trv_total_duration_min || 0),
+          baseFare: Number(booking.trv_base_fare || 0),
+          distanceFare: Number(booking.trv_distance_fare || 0),
+          oneWayTotal: Number(booking.trv_one_way_total || totalAmount),
+          roundTripTotal: Number(booking.trv_round_trip_total || totalAmount),
+        }
+      : null;
+
+  return {
+    invoiceNumber,
+    invoiceIssuedAt,
+    bookingNumber: String(booking.booking_number),
+    serviceType: booking.service_type || 'rental',
+    city: booking.city || 'Surabaya',
+    bookingDate: booking.booking_date || '-',
+    bookingTime: booking.booking_time || '08:00',
+    vehicleModel: booking.vehicle_model || booking.vehicle_model_name || 'VinFast VF e34',
+    plateNumber: booking.real_plate_number || null,
+    driverName: booking.resolved_driver_name || null,
+    durationHours: booking.duration_hours ? Number(booking.duration_hours) : null,
+    kmLimit: booking.km_limit ? Number(booking.km_limit) : null,
+    distanceKm: booking.distance_km ? Number(booking.distance_km) : null,
+    pickupAddress: booking.pickup_address || '-',
+    dropoffAddress: booking.dropoff_address || null,
+    passengerCount: booking.passenger_count ? Number(booking.passenger_count) : null,
+    customerName: booking.customer_name || '-',
+    customerPhone: booking.customer_phone || '-',
+    customerEmail: booking.customer_email || null,
+    totalAmount,
+    paidAmount: totalAmount,
+    paymentStatus: 'PAID',
+    paymentMethod: booking.payment_method || 'ArtoPay Digital Payment',
+    paymentProvider: booking.payment_provider || 'artopay',
+    providerTransactionId: booking.provider_transaction_id || booking.transaction_ref || null,
+    paymentReference: booking.payment_reference || booking.booking_number,
+    paidAt: booking.payment_paid_at || booking.paid_at || invoiceIssuedAt,
+    travelDetails,
+  };
+}
+
 // -------------------------------------------------------------
 // 0. HEALTH & GATEWAY STATUS (NO SECRETS EXPOSED)
 // -------------------------------------------------------------
 apiRouter.get('/health', async (_req: Request, res: Response) => {
+  let databaseConnected = false;
+  try {
+    const probe = await dbAdapter.get<{ ok: number }>(`SELECT 1 AS ok`);
+    databaseConnected = Number(probe?.ok) === 1;
+  } catch {
+    databaseConnected = false;
+  }
+
+  const handlerHeader = String(res.getHeader('X-SJT-API-Handler') || 'express');
+  const runtimeVersion = process.env.VERCEL
+    ? process.env.VERCEL_ENV || 'production'
+    : process.env.NODE_ENV || 'development';
+
   res.json({
     status: 'ok',
+    handler: handlerHeader,
+    version: runtimeVersion,
     timestamp: new Date().toISOString(),
     environment: process.env.NODE_ENV || 'development',
     databaseMode: getDatabaseMode(),
     persistentDatabase: isPersistentDatabase(),
+    databaseConnected,
     paymentGateway: {
       provider: 'artopay',
       ...getArtoPayStatusSummary(),
@@ -614,22 +843,13 @@ apiRouter.post('/bookings/taxi', bookingLimiter, async (req: Request, res: Respo
 // 4. ARTOPAY PAYMENT LINK ENGINE (CHECKOUT, CREATE/REGENERATE, STATUS)
 // -------------------------------------------------------------
 
-// Ambil status & data checkout untuk layar pembayaran & E-Receipt
+// Ambil status & data checkout untuk layar pembayaran, Payment Result, & E-Receipt
 apiRouter.get('/payment/:bookingNumber', paymentLimiter, async (req: Request, res: Response) => {
   await cleanExpiredBookings();
-  const bookingNumber = String(req.params.bookingNumber || '').trim().toUpperCase();
+  const rawIdentifier = String(req.params.bookingNumber || '').trim();
 
   try {
-    const booking = await dbAdapter.get<any>(
-      `SELECT b.*,
-              v.model as vehicle_model_name,
-              p.price as official_price
-       FROM bookings b
-       LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
-       LEFT JOIN rental_pricing p ON (p.vehicle_model = b.vehicle_model AND p.city = b.city AND p.duration_hours = b.duration_hours)
-       WHERE b.booking_number = ?`,
-      [bookingNumber]
-    );
+    const booking = await findBookingByPaymentIdentifier(rawIdentifier);
 
     if (!booking) {
       return res.status(404).json({
@@ -656,16 +876,65 @@ apiRouter.get('/payment/:bookingNumber', paymentLimiter, async (req: Request, re
       (booking.payment_status === 'pending' && Boolean(effectiveExpiresAt) && secondsLeft <= 0);
     const isFailed = booking.payment_status === 'failed';
 
-    // Only expose safe ArtoPay payment URL
+    let invoiceMeta: { invoiceNumber: string; invoiceIssuedAt: string; invoiceAccessToken: string } | null = null;
+    if (isVerifiedPaid) {
+      invoiceMeta = await ensurePaidInvoiceMetadata(booking);
+    }
+
+    const callerOwnsBooking = hasValidBookingOwnershipToken(
+      {
+        booking_access_token: booking.booking_access_token,
+        invoice_access_token: invoiceMeta?.invoiceAccessToken || booking.invoice_access_token,
+      },
+      req
+    );
+
+    const gatewaySummary = getArtoPayStatusSummary();
+    const activePaymentEnv =
+      gatewaySummary.env === 'production' || gatewaySummary.env === 'sandbox'
+        ? gatewaySummary.env
+        : undefined;
+
+    // Only expose safe ArtoPay payment URL matching active mode (sandbox vs production)
     const safePaymentUrl =
-      booking.payment_url && isSafeArtoPayUrl(booking.payment_url) ? booking.payment_url : null;
+      booking.payment_url && isSafeArtoPayUrl(booking.payment_url, activePaymentEnv)
+        ? booking.payment_url
+        : null;
 
     // Can regenerate payment link if failed or expired (and schedule is still valid)
     const todayStr = getLocalDateString(0);
     const scheduleStillValid =
-      booking.service_type === 'taxi' ? true : Boolean(booking.booking_date && booking.booking_date > todayStr);
+      booking.service_type === 'taxi'
+        ? true
+        : booking.service_type === 'travel'
+        ? Boolean(booking.booking_date && booking.booking_date >= todayStr)
+        : Boolean(booking.booking_date && booking.booking_date > todayStr);
     const canRegenerateLink =
       !isVerifiedPaid && !isLegacyManual && (isExpired || isFailed) && scheduleStillValid;
+
+    const travelDetails =
+      booking.service_type === 'travel' && (booking.trv_city_name || booking.city)
+        ? {
+            originName: booking.trv_origin_name || booking.pickup_address,
+            provinceName: booking.trv_province_name || '',
+            cityName: booking.trv_city_name || booking.city,
+            cityOfficeName: booking.trv_city_office_name || '',
+            tripType: booking.trv_trip_type || 'one_way',
+            returnDate: booking.trv_trip_type === 'round_trip' ? booking.trv_return_date || null : null,
+            returnTime: booking.trv_trip_type === 'round_trip' ? booking.trv_return_time || null : null,
+            passengerCount: Number(booking.trv_passenger_count || booking.passenger_count || 1),
+            outboundDistanceKm: Number(booking.trv_outbound_distance_km || 0),
+            outboundDurationMin: Number(booking.trv_outbound_duration_min || 0),
+            returnDistanceKm: Number(booking.trv_return_distance_km || 0),
+            returnDurationMin: Number(booking.trv_return_duration_min || 0),
+            totalDistanceKm: Number(booking.trv_total_distance_km || booking.distance_km || 0),
+            totalDurationMin: Number(booking.trv_total_duration_min || 0),
+            baseFare: Number(booking.trv_base_fare || 0),
+            distanceFare: Number(booking.trv_distance_fare || 0),
+            oneWayTotal: Number(booking.trv_one_way_total || 0),
+            roundTripTotal: Number(booking.trv_round_trip_total || 0),
+          }
+        : null;
 
     res.json({
       success: true,
@@ -676,11 +945,14 @@ apiRouter.get('/payment/:bookingNumber', paymentLimiter, async (req: Request, re
         bookingDate: booking.booking_date,
         bookingTime: booking.booking_time,
         vehicleModel: booking.vehicle_model || booking.vehicle_model_name || 'VinFast VF e34',
+        plateNumber: isVerifiedPaid ? booking.real_plate_number || null : null,
+        driverName: isVerifiedPaid ? booking.resolved_driver_name || null : null,
         durationHours: booking.duration_hours,
         kmLimit: booking.km_limit,
         pickupAddress: booking.pickup_address,
         dropoffAddress: booking.dropoff_address,
         distanceKm: booking.distance_km,
+        passengerCount: booking.passenger_count,
         customerName: booking.customer_name,
         customerPhone: booking.customer_phone,
         totalAmount: booking.total_amount,
@@ -696,6 +968,10 @@ apiRouter.get('/payment/:bookingNumber', paymentLimiter, async (req: Request, re
         providerTransactionId: booking.provider_transaction_id || booking.transaction_ref || null,
         paidAt: booking.payment_paid_at || booking.paid_at || null,
         paymentPaidAt: booking.payment_paid_at || booking.paid_at || null,
+        invoiceNumber: isVerifiedPaid ? invoiceMeta?.invoiceNumber || null : null,
+        invoiceIssuedAt: isVerifiedPaid ? invoiceMeta?.invoiceIssuedAt || null : null,
+        hasInvoiceAccess: isVerifiedPaid && callerOwnsBooking,
+        invoiceAccessToken: isVerifiedPaid && callerOwnsBooking ? invoiceMeta?.invoiceAccessToken || null : null,
         paymentStatus: isExpired && booking.payment_status === 'pending' ? 'expired' : booking.payment_status,
         bookingStatus: booking.booking_status,
         webhookStatus: booking.webhook_status || 'waiting',
@@ -707,7 +983,9 @@ apiRouter.get('/payment/:bookingNumber', paymentLimiter, async (req: Request, re
         isVerifiedPaid,
         receiptEligible: isVerifiedPaid,
         canRegenerateLink,
-        gatewayConfigured: getArtoPayStatusSummary().ready,
+        gatewayConfigured: gatewaySummary.ready,
+        paymentEnv: activePaymentEnv,
+        travelDetails,
       },
     });
   } catch (error: any) {
@@ -771,7 +1049,7 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
         console.warn(
           `[PaymentFlow] Stage 3: Ownership verification failed (booking=${existing.booking_number}, hasToken=${Boolean(headerToken)}, hasPhone=${Boolean(verifyPhone)})`
         );
-        return res.status(403).json({
+        return res.status(401).json({
           success: false,
           code: 'BOOKING_OWNERSHIP_REQUIRED',
           message: 'Verifikasi kepemilikan pesanan diperlukan. Pastikan nomor WhatsApp pemesan sesuai.',
@@ -789,20 +1067,31 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
       });
     }
 
-    // If an active, unexpired ArtoPay Payment Link already exists and regenerate is not forced, reuse it
+    // If an active, unexpired ArtoPay Payment Link already exists for the CURRENT mode (sandbox vs production)
+    // and regenerate is not forced, reuse it safely (never reuse a sandbox link in production or vice versa)
+    const gatewaySummary = getArtoPayStatusSummary();
+    const activeEnv =
+      gatewaySummary.env === 'production' || gatewaySummary.env === 'sandbox'
+        ? gatewaySummary.env
+        : undefined;
     const currentExpStr = existing.payment_expires_at || existing.expires_at;
     const isStillUnexpired =
       currentExpStr && new Date(currentExpStr).getTime() > Date.now() + 30_000;
 
+    const requestOrigin = getSafeRequestOrigin(req);
+    const returnUrl = buildPaymentResultReturnUrl(existing.booking_number, requestOrigin);
+
     if (
       !forceRegenerate &&
+      gatewaySummary.ready &&
+      activeEnv &&
       existing.payment_status === 'pending' &&
       existing.payment_url &&
-      isSafeArtoPayUrl(existing.payment_url) &&
+      isSafeArtoPayUrl(existing.payment_url, activeEnv) &&
       isStillUnexpired
     ) {
       console.info(
-        `[PaymentFlow] Stage 5: Reusing active ArtoPay link (booking=${existing.booking_number}, linkId=${existing.payment_link_id || '-'})`
+        `[PaymentFlow] Stage 5: Reusing active ArtoPay link (env=${activeEnv}, booking=${existing.booking_number}, linkId=${existing.payment_link_id || '-'})`
       );
       return res.json({
         success: true,
@@ -811,9 +1100,12 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
           bookingNumber: existing.booking_number,
           paymentLinkId: existing.payment_link_id,
           paymentUrl: existing.payment_url,
+          checkoutUrl: existing.payment_url,
+          returnUrl,
           referenceCode: existing.payment_reference || existing.booking_number,
           expiresAt: currentExpStr,
           totalAmount: Number(existing.total_amount),
+          paymentEnv: activeEnv,
         },
       });
     }
@@ -826,7 +1118,7 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
     const nextReferenceCode =
       nextAttempt === 1 ? existing.booking_number : `${existing.booking_number}-A${nextAttempt}`;
 
-    // Validate H-1 rule for rental regeneration
+    // Validate H-1 rule for rental regeneration & >= today for travel regeneration
     if (existing.service_type === 'rental') {
       const todayStr = getLocalDateString(0);
       if (!existing.booking_date || existing.booking_date <= todayStr) {
@@ -834,6 +1126,15 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
           success: false,
           code: 'SCHEDULE_PASSED',
           message: 'Jadwal pemesanan rental sudah melewati batas H-1. Silakan buat pemesanan untuk tanggal baru.',
+        });
+      }
+    } else if (existing.service_type === 'travel') {
+      const todayStr = getLocalDateString(0);
+      if (!existing.booking_date || existing.booking_date < todayStr) {
+        return res.status(400).json({
+          success: false,
+          code: 'SCHEDULE_PASSED',
+          message: 'Tanggal keberangkatan Travel sudah lewat. Silakan buat pemesanan baru.',
         });
       }
     }
@@ -916,8 +1217,11 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
     }
 
     // Build clear payment description
+    const travelTripDesc = existing.trv_trip_type === 'round_trip' ? 'Pulang-Pergi (PP)' : 'Sekali Jalan';
     const description =
-      existing.service_type === 'taxi'
+      existing.service_type === 'travel'
+        ? `Travel EV ${travelTripDesc} Surabaya -> ${existing.city} (${existing.passenger_count || 1} Penumpang, ${existing.booking_date}) - ${existing.booking_number}`
+        : existing.service_type === 'taxi'
         ? `Taksi Listrik ${existing.city} (${existing.distance_km || '-'} km) - ${existing.booking_number}`
         : `Rental ${existing.vehicle_model || 'VinFast VF e34'} ${existing.duration_hours || 3} Jam (${existing.city}, ${existing.booking_date}) - ${existing.booking_number}`;
 
@@ -985,9 +1289,12 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
         bookingNumber: existing.booking_number,
         paymentLinkId: linkResult.paymentLinkId,
         paymentUrl: linkResult.paymentUrl,
+        checkoutUrl: linkResult.paymentUrl,
+        returnUrl,
         referenceCode: linkResult.referenceCode,
         expiresAt: linkResult.expiresAtIso,
         totalAmount: Number(existing.total_amount),
+        paymentEnv: linkResult.paymentEnv,
       },
     });
   } catch (error: any) {
@@ -1000,9 +1307,51 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
           ? (error.details as { providerHttpStatus: number }).providerHttpStatus
           : undefined;
 
-      console.error(
-        `[PaymentFlow] Stage 6 FAILED (ArtoPayError): booking=${bookingNumber} code=${error.code} httpStatus=${error.httpStatus} providerHttpStatus=${providerStatus ?? 'N/A'}`
-      );
+      const isUrlDiagnosticError =
+        error.code === 'PAYMENT_URL_MISSING' ||
+        error.code === 'PAYMENT_URL_INVALID' ||
+        error.code === 'PAYMENT_URL_PROTOCOL_REJECTED' ||
+        error.code === 'PAYMENT_URL_HOST_REJECTED' ||
+        error.code === 'ARTOPAY_RESPONSE_INVALID';
+
+      if (isUrlDiagnosticError && error.details && typeof error.details === 'object') {
+        const rawDiag = error.details as Partial<SafePaymentUrlDiagnostic>;
+        // Strictly whitelist safe diagnostic fields ONLY (NEVER secret key, token, query, or full URL)
+        const safeDiagRecord = {
+          bookingNumber,
+          code: error.code,
+          urlFieldName: typeof rawDiag.urlFieldName === 'string' ? rawDiag.urlFieldName : null,
+          hostname: typeof rawDiag.hostname === 'string' ? rawDiag.hostname : null,
+          protocol: typeof rawDiag.protocol === 'string' ? rawDiag.protocol : null,
+          reason: typeof rawDiag.reason === 'string' ? rawDiag.reason : error.message,
+          providerHttpStatus: providerStatus ?? null,
+        };
+
+        try {
+          await dbAdapter.run(
+            `INSERT INTO audit_logs (id, actor, action, details) VALUES (?, ?, ?, ?)`,
+            [
+              `LOG-${crypto.randomUUID()}`,
+              'ArtoPay Validator',
+              'PAYMENT_URL_VALIDATION_FAILED',
+              JSON.stringify(safeDiagRecord),
+            ]
+          );
+        } catch (auditErr: any) {
+          console.error(
+            `[PaymentFlow] Failed to write safe URL validation audit log: ${auditErr?.message || 'Unknown error'}`
+          );
+        }
+
+        console.error(
+          `[PaymentFlow] Stage 6 FAILED (${error.code}): booking=${bookingNumber} httpStatus=${error.httpStatus} providerHttpStatus=${providerStatus ?? 'N/A'} urlField=${safeDiagRecord.urlFieldName ?? 'none'} protocol=${safeDiagRecord.protocol ?? 'none'} hostname=${safeDiagRecord.hostname ?? 'none'} reason=${safeDiagRecord.reason}`
+        );
+      } else {
+        console.error(
+          `[PaymentFlow] Stage 6 FAILED (ArtoPayError): booking=${bookingNumber} code=${error.code} httpStatus=${error.httpStatus} providerHttpStatus=${providerStatus ?? 'N/A'}`
+        );
+      }
+
       return res.status(error.httpStatus).json({
         success: false,
         code: error.code,
@@ -1021,20 +1370,15 @@ apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (re
   }
 });
 
-// Sync status read-only check (does NOT blindly mark paid; verifies against ArtoPay API only for EXPIRED/CANCELLED sync; PAID remains webhook-authoritative!)
+// Authoritative server-side status check & reconciliation against ArtoPay API (GET /v1.0/payment-link/{id}).
+// NEVER trusts client URL parameters; only marks PAID if webhook confirmed OR direct ArtoPay server-to-server
+// response confirms status=PAID with matching paymentLinkId, referenceCode, currency=IDR, and exact totalAmount.
 apiRouter.get('/payments/:bookingNumber/status', paymentLimiter, async (req: Request, res: Response) => {
   await cleanExpiredBookings();
-  const bookingNumber = String(req.params.bookingNumber || '').trim().toUpperCase();
+  const rawIdentifier = String(req.params.bookingNumber || '').trim();
 
   try {
-    const booking = await dbAdapter.get<any>(
-      `SELECT booking_number, payment_status, booking_status, payment_link_id, payment_url,
-              payment_reference, payment_method, provider_transaction_id, payment_paid_at,
-              paid_at, payment_expires_at, expires_at, webhook_status, total_amount
-       FROM bookings
-       WHERE booking_number = ?`,
-      [bookingNumber]
-    );
+    const booking = await findBookingByPaymentIdentifier(rawIdentifier);
 
     if (!booking) {
       return res.status(404).json({
@@ -1044,29 +1388,144 @@ apiRouter.get('/payments/:bookingNumber/status', paymentLimiter, async (req: Req
       });
     }
 
-    // Optional live check if still pending and payment_link_id exists to detect EXPIRED/CANCELLED promptly
-    // IMPORTANT: Never flip to 'paid' here; 'paid' is ONLY set by verified HMAC-SHA256 webhook!
     let providerStatus: string | null = null;
     if (booking.payment_status === 'pending' && booking.payment_link_id && getArtoPayStatusSummary().ready) {
       try {
         const detail = await getArtoPayPaymentLinkDetail(booking.payment_link_id);
         providerStatus = detail.status;
-        if (detail.status === 'EXPIRED' || detail.status === 'CANCELLED') {
-          const nowIso = new Date().toISOString();
+        const nowIso = new Date().toISOString();
+
+        if (detail.status === 'PAID') {
+          // Strict server-to-server reconciliation checks before accepting PAID
+          const idMatches =
+            !detail.paymentLinkId || detail.paymentLinkId === booking.payment_link_id;
+          const refRaw = String(detail.referenceCode || '').trim().toUpperCase();
+          const refBase = refRaw.replace(/-A\d+$/, '');
+          const expectedRef = String(booking.payment_reference || booking.booking_number).trim().toUpperCase();
+          const expectedBookingNum = String(booking.booking_number).trim().toUpperCase();
+          const refMatches =
+            Boolean(refRaw) && (refRaw === expectedRef || refRaw === expectedBookingNum || refBase === expectedBookingNum);
+          const currencyMatches = (detail.currency || 'IDR').toUpperCase() === 'IDR';
+          const amountMatches =
+            typeof detail.totalAmount === 'number' &&
+            Number.isFinite(detail.totalAmount) &&
+            Math.round(detail.totalAmount) === Math.round(Number(booking.total_amount));
+
+          if (idMatches && refMatches && currencyMatches && amountMatches) {
+            const paidAtFinal = detail.paidAt || nowIso;
+            const paymentMethodFinal = detail.paidWith || 'ArtoPay Digital Payment';
+            const txIdFinal = detail.paymentIntentId || detail.paymentLinkId || booking.payment_link_id;
+            const invoiceNumberFinal = booking.invoice_number || buildInvoiceNumber(booking.booking_number);
+            const invoiceIssuedAtFinal = booking.invoice_issued_at || paidAtFinal;
+            const invoiceAccessTokenFinal =
+              booking.invoice_access_token || crypto.randomBytes(32).toString('hex');
+
+            await dbTransaction(async (tx) => {
+              const current = await tx.get<any>(`SELECT * FROM bookings WHERE id = ?`, [booking.id]);
+              if (!current || current.payment_status === 'paid') return;
+
+              await tx.run(
+                `UPDATE bookings
+                 SET payment_status = 'paid',
+                     booking_status = 'confirmed',
+                     payment_method = COALESCE(?, payment_method),
+                     provider_transaction_id = COALESCE(?, provider_transaction_id),
+                     transaction_ref = COALESCE(?, transaction_ref),
+                     payment_paid_at = COALESCE(?, payment_paid_at),
+                     paid_at = COALESCE(?, paid_at),
+                     invoice_number = COALESCE(invoice_number, ?),
+                     invoice_issued_at = COALESCE(invoice_issued_at, ?),
+                     invoice_access_token = COALESCE(invoice_access_token, ?),
+                     webhook_status = CASE WHEN webhook_status = 'processed' THEN 'processed' ELSE 'verified_api_sync' END,
+                     updated_at = ?
+                 WHERE id = ? AND payment_status <> 'paid'`,
+                [
+                  paymentMethodFinal,
+                  txIdFinal,
+                  txIdFinal,
+                  paidAtFinal,
+                  paidAtFinal,
+                  invoiceNumberFinal,
+                  invoiceIssuedAtFinal,
+                  invoiceAccessTokenFinal,
+                  nowIso,
+                  current.id,
+                ]
+              );
+
+              await tx.run(
+                `INSERT INTO audit_logs (id, actor, action, details) VALUES (?, ?, ?, ?)`,
+                [
+                  `LOG-${crypto.randomUUID()}`,
+                  'ArtoPay Status Sync',
+                  'ARTOPAY_PAYMENT_VERIFIED_SYNC',
+                  `Booking ${current.booking_number} diverifikasi PAID via ArtoPay GET /v1.0/payment-link/${booking.payment_link_id} -> Invoice=${invoiceNumberFinal}, Method=${paymentMethodFinal}, Amount=Rp${Math.round(Number(booking.total_amount)).toLocaleString('id-ID')}`,
+                ]
+              );
+            });
+
+            booking.payment_status = 'paid';
+            booking.booking_status = 'confirmed';
+            booking.payment_method = booking.payment_method || paymentMethodFinal;
+            booking.provider_transaction_id = booking.provider_transaction_id || txIdFinal;
+            booking.payment_paid_at = booking.payment_paid_at || paidAtFinal;
+            booking.paid_at = booking.paid_at || paidAtFinal;
+            booking.invoice_number = booking.invoice_number || invoiceNumberFinal;
+            booking.invoice_issued_at = booking.invoice_issued_at || invoiceIssuedAtFinal;
+            booking.invoice_access_token = booking.invoice_access_token || invoiceAccessTokenFinal;
+            if (booking.webhook_status !== 'processed') {
+              booking.webhook_status = 'verified_api_sync';
+            }
+          } else {
+            console.warn(
+              `[PaymentStatusSync] Ignored PAID mismatch for booking=${booking.booking_number}: idMatches=${idMatches}, refMatches=${refMatches}, currencyMatches=${currencyMatches}, amountMatches=${amountMatches}`
+            );
+          }
+        } else if (detail.status === 'CANCELLED') {
+          await dbAdapter.run(
+            `UPDATE bookings
+             SET payment_status = 'cancelled',
+                 booking_status = 'cancelled',
+                 updated_at = ?
+             WHERE id = ? AND payment_status = 'pending'`,
+            [nowIso, booking.id]
+          );
+          booking.payment_status = 'cancelled';
+          booking.booking_status = 'cancelled';
+        } else if (detail.status === 'EXPIRED') {
           await dbAdapter.run(
             `UPDATE bookings
              SET payment_status = 'expired',
                  booking_status = 'cancelled',
                  updated_at = ?
-             WHERE booking_number = ? AND payment_status = 'pending'`,
-            [nowIso, bookingNumber]
+             WHERE id = ? AND payment_status = 'pending'`,
+            [nowIso, booking.id]
           );
           booking.payment_status = 'expired';
           booking.booking_status = 'cancelled';
+        } else if (detail.status === 'FAILED') {
+          await dbAdapter.run(
+            `UPDATE bookings
+             SET payment_status = 'failed',
+                 booking_status = 'pending_payment',
+                 updated_at = ?
+             WHERE id = ? AND payment_status = 'pending'`,
+            [nowIso, booking.id]
+          );
+          booking.payment_status = 'failed';
+          booking.booking_status = 'pending_payment';
         }
       } catch {
-        // Non-fatal network notice during status poll
+        // Non-fatal network notice during status poll; booking keeps current DB state
       }
+    }
+
+    let invoiceNumber: string | null = null;
+    let invoiceIssuedAt: string | null = null;
+    if (booking.payment_status === 'paid') {
+      const meta = await ensurePaidInvoiceMetadata(booking);
+      invoiceNumber = meta.invoiceNumber;
+      invoiceIssuedAt = meta.invoiceIssuedAt;
     }
 
     res.json({
@@ -1075,9 +1534,11 @@ apiRouter.get('/payments/:bookingNumber/status', paymentLimiter, async (req: Req
         bookingNumber: booking.booking_number,
         paymentStatus: booking.payment_status,
         bookingStatus: booking.booking_status,
-        providerTransactionId: booking.provider_transaction_id || null,
+        providerTransactionId: booking.provider_transaction_id || booking.transaction_ref || null,
         paymentMethod: booking.payment_method || null,
         paidAt: booking.payment_paid_at || booking.paid_at || null,
+        invoiceNumber,
+        invoiceIssuedAt,
         expiresAt: booking.payment_expires_at || booking.expires_at || null,
         webhookStatus: booking.webhook_status || 'waiting',
         totalAmount: booking.total_amount,
@@ -1341,7 +1802,11 @@ apiRouter.post('/webhooks/artopay', webhookLimiter, async (req: Request, res: Re
         nextPaymentStatus = 'failed';
         nextBookingStatus = 'pending_payment';
         auditAction = 'ARTOPAY_PAYMENT_FAILED';
-      } else if (rawStatus === 'EXPIRED' || rawStatus === 'CANCELLED' || rawStatus === 'CANCELED') {
+      } else if (rawStatus === 'CANCELLED' || rawStatus === 'CANCELED') {
+        nextPaymentStatus = 'cancelled';
+        nextBookingStatus = 'cancelled';
+        auditAction = 'ARTOPAY_PAYMENT_CANCELLED';
+      } else if (rawStatus === 'EXPIRED') {
         nextPaymentStatus = 'expired';
         nextBookingStatus = 'cancelled';
         auditAction = 'ARTOPAY_PAYMENT_EXPIRED';
@@ -1352,6 +1817,16 @@ apiRouter.post('/webhooks/artopay', webhookLimiter, async (req: Request, res: Re
       }
 
       const paidAtFinal = nextPaymentStatus === 'paid' ? paidAtFromProvider || nowIso : null;
+      const invoiceNumberFinal =
+        nextPaymentStatus === 'paid'
+          ? current.invoice_number || buildInvoiceNumber(current.booking_number)
+          : null;
+      const invoiceIssuedAtFinal =
+        nextPaymentStatus === 'paid' ? current.invoice_issued_at || paidAtFinal || nowIso : null;
+      const invoiceAccessTokenFinal =
+        nextPaymentStatus === 'paid'
+          ? current.invoice_access_token || crypto.randomBytes(32).toString('hex')
+          : null;
 
       if (nextPaymentStatus) {
         await tx.run(
@@ -1363,6 +1838,9 @@ apiRouter.post('/webhooks/artopay', webhookLimiter, async (req: Request, res: Re
                transaction_ref = COALESCE(?, transaction_ref),
                payment_paid_at = COALESCE(?, payment_paid_at),
                paid_at = COALESCE(?, paid_at),
+               invoice_number = COALESCE(invoice_number, ?),
+               invoice_issued_at = COALESCE(invoice_issued_at, ?),
+               invoice_access_token = COALESCE(invoice_access_token, ?),
                payment_callback_data = ?,
                webhook_status = 'processed',
                webhook_received_at = ?,
@@ -1376,6 +1854,9 @@ apiRouter.post('/webhooks/artopay', webhookLimiter, async (req: Request, res: Re
             transactionId || null,
             paidAtFinal,
             paidAtFinal,
+            invoiceNumberFinal,
+            invoiceIssuedAtFinal,
+            invoiceAccessTokenFinal,
             rawPayloadText.slice(0, 16000),
             nowIso,
             nowIso,
@@ -1411,7 +1892,7 @@ apiRouter.post('/webhooks/artopay', webhookLimiter, async (req: Request, res: Re
           `LOG-${crypto.randomUUID()}`,
           'ArtoPay Webhook',
           auditAction,
-          `Booking ${current.booking_number} status ArtoPay=${rawStatus} -> payment_status=${nextPaymentStatus || current.payment_status}, TxID=${transactionId || '-'}, Method=${formattedMethod}, Amount=Rp${Math.round(parsedAmount).toLocaleString('id-ID')}`,
+          `Booking ${current.booking_number} status ArtoPay=${rawStatus} -> payment_status=${nextPaymentStatus || current.payment_status}${invoiceNumberFinal ? `, Invoice=${invoiceNumberFinal}` : ''}, TxID=${transactionId || '-'}, Method=${formattedMethod}, Amount=Rp${Math.round(parsedAmount).toLocaleString('id-ID')}`,
         ]
       );
 
@@ -1420,6 +1901,7 @@ apiRouter.post('/webhooks/artopay', webhookLimiter, async (req: Request, res: Re
         bookingNumber: current.booking_number,
         paymentStatus: nextPaymentStatus || current.payment_status,
         bookingStatus: nextBookingStatus || current.booking_status,
+        ...(invoiceNumberFinal ? { invoiceNumber: invoiceNumberFinal } : {}),
       };
     });
 
@@ -1430,6 +1912,136 @@ apiRouter.post('/webhooks/artopay', webhookLimiter, async (req: Request, res: Re
   } catch (error: any) {
     console.error('[ArtoPay Webhook Error]:', error);
     return res.status(500).json({ success: false, message: 'Gagal memproses callback ArtoPay.' });
+  }
+});
+
+// -------------------------------------------------------------
+// 5B. SERVER-SIDE PDF INVOICE ENGINE (PAID-ONLY & OWNERSHIP VERIFIED)
+// -------------------------------------------------------------
+
+// Verifikasi kepemilikan booking via nomor WhatsApp pemesan untuk membuka akses unduh invoice pada perangkat baru
+apiRouter.post('/invoices/:bookingNumber/verify-access', paymentLimiter, async (req: Request, res: Response) => {
+  const rawIdentifier = String(req.params.bookingNumber || '').trim();
+  const customerPhone = String(req.body?.customerPhone || '').trim();
+
+  if (!rawIdentifier || !customerPhone) {
+    return res.status(400).json({
+      success: false,
+      code: 'PHONE_REQUIRED',
+      message: 'Nomor booking dan nomor WhatsApp pemesan wajib diisi.',
+    });
+  }
+
+  try {
+    const booking = await findBookingByPaymentIdentifier(rawIdentifier);
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        code: 'BOOKING_NOT_FOUND',
+        message: 'Nomor pesanan tidak ditemukan.',
+      });
+    }
+
+    if (booking.payment_status !== 'paid') {
+      return res.status(409).json({
+        success: false,
+        code: 'INVOICE_NOT_AVAILABLE_UNPAID',
+        message: 'Invoice resmi hanya tersedia setelah pembayaran terverifikasi PAID melalui ArtoPay.',
+      });
+    }
+
+    const inputPhoneNorm = normalizePhone(customerPhone);
+    const storedPhoneNorm = normalizePhone(booking.customer_phone || '');
+
+    if (!inputPhoneNorm || !storedPhoneNorm || !safeStringEqual(inputPhoneNorm, storedPhoneNorm)) {
+      return res.status(401).json({
+        success: false,
+        code: 'INVOICE_ACCESS_DENIED',
+        message: 'Nomor WhatsApp tidak sesuai dengan data pemesan untuk pesanan ini.',
+      });
+    }
+
+    const invoiceMeta = await ensurePaidInvoiceMetadata(booking);
+
+    return res.json({
+      success: true,
+      data: {
+        bookingNumber: booking.booking_number,
+        invoiceNumber: invoiceMeta.invoiceNumber,
+        invoiceIssuedAt: invoiceMeta.invoiceIssuedAt,
+        invoiceAccessToken: invoiceMeta.invoiceAccessToken,
+      },
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: 'Gagal memverifikasi akses invoice.' });
+  }
+});
+
+// Unduh Invoice PDF resmi pelanggan (strictly server-generated from DB, PAID-only, ownership token required)
+apiRouter.get('/invoices/:bookingNumber/pdf', paymentLimiter, async (req: Request, res: Response) => {
+  await cleanExpiredBookings();
+  const rawIdentifier = String(req.params.bookingNumber || '').trim();
+
+  try {
+    const booking = await findBookingByPaymentIdentifier(rawIdentifier);
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        code: 'BOOKING_NOT_FOUND',
+        message: 'Pesanan tidak ditemukan.',
+      });
+    }
+
+    // Strict server-side enforcement: NEVER issue a PAID invoice unless backend DB confirms payment_status === 'paid'
+    if (booking.payment_status !== 'paid') {
+      return res.status(409).json({
+        success: false,
+        code: 'INVOICE_NOT_AVAILABLE_UNPAID',
+        message: 'Invoice PDF belum dapat diterbitkan karena pembayaran belum berstatus PAID.',
+      });
+    }
+
+    const invoiceMeta = await ensurePaidInvoiceMetadata(booking);
+
+    // Strict ownership enforcement: caller MUST present valid invoice_access_token or booking_access_token
+    const isAuthorized = hasValidBookingOwnershipToken(
+      {
+        booking_access_token: booking.booking_access_token,
+        invoice_access_token: invoiceMeta.invoiceAccessToken,
+      },
+      req
+    );
+
+    if (!isAuthorized) {
+      return res.status(401).json({
+        success: false,
+        code: 'INVOICE_ACCESS_REQUIRED',
+        message: 'Akses ditolak. Verifikasi kepemilikan pesanan diperlukan untuk mengunduh invoice ini.',
+      });
+    }
+
+    const invoiceData = buildServerInvoiceData(
+      booking,
+      invoiceMeta.invoiceNumber,
+      invoiceMeta.invoiceIssuedAt
+    );
+    const pdfBuffer = await generateInvoicePdfBuffer(invoiceData);
+    const safeFilename = `Invoice-${invoiceMeta.invoiceNumber.replace(/[^A-Z0-9-]/gi, '')}.pdf`;
+    const disposition = req.query.view === '1' ? 'inline' : 'attachment';
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeFilename}"`);
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Invoice-Number', invoiceMeta.invoiceNumber);
+    return res.status(200).send(pdfBuffer);
+  } catch (error: any) {
+    console.error('[Invoice PDF Error]:', error?.message || error);
+    return res.status(500).json({
+      success: false,
+      code: 'INVOICE_GENERATION_FAILED',
+      message: 'Gagal membuat dokumen Invoice PDF di server.',
+    });
   }
 });
 
@@ -1469,10 +2081,20 @@ apiRouter.get('/bookings/track/:bookingNumber', paymentLimiter, async (req: Requ
               v.model as vehicle_model_name,
               v.plate_number as real_plate_number,
               COALESCE(v.driver_name, d.name, 'Driver Sawah Jaya Trans') as driver_name,
-              COALESCE(v.driver_phone, d.phone, '085212347289') as driver_phone
+              COALESCE(v.driver_phone, d.phone, '085212347289') as driver_phone,
+              tb.origin_name as trv_origin_name,
+              tb.province_name as trv_province_name,
+              tb.city_name as trv_city_name,
+              tb.city_office_name as trv_city_office_name,
+              tb.trip_type as trv_trip_type,
+              tb.return_date as trv_return_date,
+              tb.return_time as trv_return_time,
+              tb.total_distance_km as trv_total_distance_km,
+              tb.total_duration_min as trv_total_duration_min
        FROM bookings b
        LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
        LEFT JOIN drivers d ON b.assigned_driver_id = d.id
+       LEFT JOIN travel_bookings tb ON tb.booking_id = b.id
        WHERE b.booking_number = ?`,
       [bookingNumber]
     );
@@ -1514,6 +2136,21 @@ apiRouter.get('/bookings/track/:bookingNumber', paymentLimiter, async (req: Requ
         driverName: isPaid ? booking.driver_name || 'Driver Resmi Terjadwal' : null,
         driverPhone: isPaid ? booking.driver_phone : null,
         isDriverAssigned: isPaid && Boolean(booking.assigned_vehicle_id || booking.assigned_driver_id),
+        travelDetails:
+          booking.service_type === 'travel' && (booking.trv_city_name || booking.city)
+            ? {
+                originName: booking.trv_origin_name || booking.pickup_address,
+                provinceName: booking.trv_province_name || '',
+                cityName: booking.trv_city_name || booking.city,
+                cityOfficeName: booking.trv_city_office_name || '',
+                tripType: booking.trv_trip_type || 'one_way',
+                returnDate: booking.trv_trip_type === 'round_trip' ? booking.trv_return_date || null : null,
+                returnTime: booking.trv_trip_type === 'round_trip' ? booking.trv_return_time || null : null,
+                passengerCount: Number(booking.passenger_count || 1),
+                totalDistanceKm: Number(booking.trv_total_distance_km || 0),
+                totalDurationMin: Number(booking.trv_total_duration_min || 0),
+              }
+            : null,
       },
     });
   } catch (error: any) {
@@ -1722,6 +2359,16 @@ apiRouter.get('/admin/overview', checkAdminAuth, async (_req: Request, res: Resp
         `SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid' AND service_type = 'taxi'`
       )
     )?.s || 0;
+    const travelRevenue = (
+      await dbAdapter.get<{ s: number }>(
+        `SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid' AND service_type = 'travel'`
+      )
+    )?.s || 0;
+    const travelBookingsCount = (
+      await dbAdapter.get<{ c: number }>(
+        `SELECT count(*) as c FROM bookings WHERE service_type = 'travel'`
+      )
+    )?.c || 0;
 
     const tomorrowTrips = await dbAdapter.all(
       `SELECT b.id, b.booking_number, b.driver_status, b.customer_name, b.booking_time,
@@ -1741,6 +2388,43 @@ apiRouter.get('/admin/overview', checkAdminAuth, async (_req: Request, res: Resp
        LIMIT 15`
     );
 
+    const rawUrlDiagnosticRows = await dbAdapter.all<{
+      id: string;
+      details: string | null;
+      created_at: string;
+    }>(
+      `SELECT id, details, created_at
+       FROM audit_logs
+       WHERE action = 'PAYMENT_URL_VALIDATION_FAILED'
+       ORDER BY created_at DESC
+       LIMIT 10`
+    );
+
+    // Expose to admin ONLY: URL field name, hostname, protocol, failure reason, and error code
+    const paymentUrlDiagnostics = rawUrlDiagnosticRows.map((row) => {
+      let parsed: Record<string, unknown> = {};
+      try {
+        if (row.details) {
+          const obj = JSON.parse(row.details);
+          if (obj && typeof obj === 'object') parsed = obj as Record<string, unknown>;
+        }
+      } catch {
+        parsed = {};
+      }
+      return {
+        id: row.id,
+        createdAt: row.created_at,
+        bookingNumber: typeof parsed.bookingNumber === 'string' ? parsed.bookingNumber : null,
+        code: typeof parsed.code === 'string' ? parsed.code : 'ARTOPAY_RESPONSE_INVALID',
+        urlFieldName: typeof parsed.urlFieldName === 'string' ? parsed.urlFieldName : null,
+        hostname: typeof parsed.hostname === 'string' ? parsed.hostname : null,
+        protocol: typeof parsed.protocol === 'string' ? parsed.protocol : null,
+        reason: typeof parsed.reason === 'string' ? parsed.reason : 'Validasi URL pembayaran gagal.',
+        providerHttpStatus:
+          typeof parsed.providerHttpStatus === 'number' ? parsed.providerHttpStatus : null,
+      };
+    });
+
     res.json({
       success: true,
       stats: {
@@ -1754,6 +2438,8 @@ apiRouter.get('/admin/overview', checkAdminAuth, async (_req: Request, res: Resp
         totalRevenue,
         rentalRevenue,
         taxiRevenue,
+        travelRevenue,
+        travelBookingsCount,
         tomorrowTrips,
         paymentMetrics: {
           totalTransactions: totalBookings,
@@ -1768,6 +2454,7 @@ apiRouter.get('/admin/overview', checkAdminAuth, async (_req: Request, res: Resp
         databaseMode: getDatabaseMode(),
         persistentDatabase: isPersistentDatabase(),
         recentCallbacks,
+        paymentUrlDiagnostics,
       },
     });
   } catch (error: any) {
@@ -1995,18 +2682,36 @@ apiRouter.get('/admin/bookings', checkAdminAuth, async (req: Request, res: Respo
              v.plate_number as plate_number,
              COALESCE(v.driver_name, d.name) as assigned_driver_name,
              COALESCE(v.driver_name, d.name) as driver_name,
-             COALESCE(v.driver_phone, d.phone) as driver_phone
+             COALESCE(v.driver_phone, d.phone) as driver_phone,
+             tb.origin_name as travel_origin_name,
+             tb.province_name as travel_province_name,
+             tb.city_name as travel_city_name,
+             tb.city_office_name as travel_city_office_name,
+             tb.trip_type as travel_trip_type,
+             tb.return_date as travel_return_date,
+             tb.return_time as travel_return_time,
+             tb.outbound_distance_km as travel_outbound_distance_km,
+             tb.outbound_duration_min as travel_outbound_duration_min,
+             tb.return_distance_km as travel_return_distance_km,
+             tb.return_duration_min as travel_return_duration_min,
+             tb.total_distance_km as travel_total_distance_km,
+             tb.total_duration_min as travel_total_duration_min,
+             tb.base_fare as travel_base_fare,
+             tb.distance_fare as travel_distance_fare,
+             tb.one_way_total as travel_one_way_total,
+             tb.round_trip_total as travel_round_trip_total
       FROM bookings b
       LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
       LEFT JOIN drivers d ON b.assigned_driver_id = d.id
+      LEFT JOIN travel_bookings tb ON tb.booking_id = b.id
       WHERE 1=1
     `;
     const params: any[] = [];
 
     if (search) {
-      query += ` AND (b.booking_number LIKE ? OR b.customer_name LIKE ? OR b.customer_phone LIKE ? OR b.provider_transaction_id LIKE ?)`;
+      query += ` AND (b.booking_number LIKE ? OR b.customer_name LIKE ? OR b.customer_phone LIKE ? OR b.provider_transaction_id LIKE ? OR tb.province_name LIKE ? OR tb.city_name LIKE ?)`;
       const s = `%${search}%`;
-      params.push(s, s, s, s);
+      params.push(s, s, s, s, s, s);
     }
     if (status) {
       query += ` AND b.booking_status = ?`;
@@ -2034,6 +2739,55 @@ apiRouter.get('/admin/bookings', checkAdminAuth, async (req: Request, res: Respo
   }
 });
 
+// Admin: Lihat atau unduh Invoice PDF resmi (hanya untuk transaksi berstatus PAID)
+apiRouter.get('/admin/invoices/:bookingNumber/pdf', checkAdminAuth, async (req: Request, res: Response) => {
+  await cleanExpiredBookings();
+  const rawIdentifier = String(req.params.bookingNumber || '').trim();
+
+  try {
+    const booking = await findBookingByPaymentIdentifier(rawIdentifier);
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        code: 'BOOKING_NOT_FOUND',
+        message: 'Pesanan tidak ditemukan.',
+      });
+    }
+
+    if (booking.payment_status !== 'paid') {
+      return res.status(409).json({
+        success: false,
+        code: 'INVOICE_NOT_AVAILABLE_UNPAID',
+        message: 'Invoice resmi hanya tersedia untuk pesanan dengan status pembayaran PAID.',
+      });
+    }
+
+    const invoiceMeta = await ensurePaidInvoiceMetadata(booking);
+    const invoiceData = buildServerInvoiceData(
+      booking,
+      invoiceMeta.invoiceNumber,
+      invoiceMeta.invoiceIssuedAt
+    );
+    const pdfBuffer = await generateInvoicePdfBuffer(invoiceData);
+    const safeFilename = `Invoice-${invoiceMeta.invoiceNumber.replace(/[^A-Z0-9-]/gi, '')}.pdf`;
+    const disposition = req.query.view === '1' ? 'inline' : 'attachment';
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeFilename}"`);
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Invoice-Number', invoiceMeta.invoiceNumber);
+    return res.status(200).send(pdfBuffer);
+  } catch (error: any) {
+    console.error('[Admin Invoice PDF Error]:', error?.message || error);
+    return res.status(500).json({
+      success: false,
+      code: 'INVOICE_GENERATION_FAILED',
+      message: 'Gagal membuat dokumen Invoice PDF di server.',
+    });
+  }
+});
+
 // Admin: Ubah status operasional / assign driver / batalkan booking (TIDAK boleh ubah payment_status ke 'paid' secara manual!)
 apiRouter.patch('/admin/bookings/:id', checkAdminAuth, async (req: Request, res: Response) => {
   const { id } = req.params;
@@ -2050,8 +2804,9 @@ apiRouter.patch('/admin/bookings/:id', checkAdminAuth, async (req: Request, res:
 
     // Security safeguard (Section 7): Admin CANNOT arbitrarily flip an unpaid booking to 'paid'
     if (paymentStatus === 'paid' && existing.payment_status !== 'paid') {
-      return res.status(403).json({
+      return res.status(400).json({
         success: false,
+        code: 'WEBHOOK_REQUIRED_FOR_PAID',
         message:
           'Status pembayaran LUNAS (paid) hanya dapat diubah secara otomatis melalui webhook resmi ArtoPay yang terverifikasi.',
       });
@@ -2063,8 +2818,9 @@ apiRouter.patch('/admin/bookings/:id', checkAdminAuth, async (req: Request, res:
     if (bookingStatus !== undefined) {
       // Allow operational updates & authorized cancellation
       if (bookingStatus === 'confirmed' && existing.payment_status !== 'paid') {
-        return res.status(403).json({
+        return res.status(400).json({
           success: false,
+          code: 'UNPAID_BOOKING_CANNOT_CONFIRM',
           message: 'Booking belum lunas di ArtoPay sehingga tidak dapat dikonfirmasi secara manual.',
         });
       }
@@ -2168,8 +2924,9 @@ apiRouter.post('/admin/bookings/:id/cancel', checkAdminAuth, async (req: Request
 
 // Blocked legacy manual payment verification endpoint (Section 7 & 10)
 apiRouter.post('/admin/bookings/:id/confirm-payment', checkAdminAuth, async (_req: Request, res: Response) => {
-  return res.status(403).json({
+  return res.status(400).json({
     success: false,
+    code: 'MANUAL_CONFIRMATION_DISABLED',
     message:
       'Konfirmasi pembayaran manual oleh admin telah dinonaktifkan. Status lunas hanya ditetapkan otomatis setelah webhook ArtoPay terverifikasi.',
   });
@@ -2379,3 +3136,16 @@ apiRouter.delete('/admin/reviews/:id', checkAdminAuth, async (req: Request, res:
     res.status(500).json({ success: false, message: error.message });
   }
 });
+
+// -------------------------------------------------------------
+// 10. TRAVEL SERVICE ROUTES (Customer + Protected Admin CRUD & Route Approval)
+// -------------------------------------------------------------
+apiRouter.use(
+  createTravelRouter({
+    checkAdminAuth,
+    bookingLimiter,
+    adminLimiter,
+    getPaymentTimeoutMinutes,
+    getLocalDateString,
+  })
+);

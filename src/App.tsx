@@ -8,11 +8,16 @@ import { CustomerReviews } from './components/CustomerReviews';
 import { Footer } from './components/Footer';
 import { CustomerServiceWidget } from './components/CustomerServiceWidget';
 import { RentalBookingPage } from './pages/RentalBookingPage';
+import { TravelBookingPage } from './pages/TravelBookingPage';
 import { PaymentModal } from './components/PaymentModal';
 import { BookingTrackerModal } from './components/BookingTrackerModal';
 import { CitySeoPage } from './components/CitySeoPage';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { DriverPortal } from './pages/DriverPortal';
+import { PaymentResultPage } from './pages/PaymentResultPage';
+import { PWAConnectivityAndUpdate } from './components/PWAConnectivityAndUpdate';
+import { PWAInstallBanner } from './components/PWAInstallPrompt';
+import { MobileAppBottomNav } from './components/MobileAppBottomNav';
 import { api } from './lib/api';
 import { RentalPricingItem } from './types';
 
@@ -27,9 +32,10 @@ export default function App() {
   const [isTrackerOpen, setIsTrackerOpen] = useState(false);
   const [trackerCode, setTrackerCode] = useState('');
   
-  // Payment Gateway Modal
+  // Payment Gateway Modal & Dedicated Result Page
   const [paymentBookingNumber, setPaymentBookingNumber] = useState<string | null>(null);
   const [returnedFromGateway, setReturnedFromGateway] = useState<boolean>(false);
+  const [paymentResultIdentifier, setPaymentResultIdentifier] = useState<string | null>(null);
 
   // Customer Service Widget (Ana)
   const [isCsOpen, setIsCsOpen] = useState(false);
@@ -37,11 +43,54 @@ export default function App() {
   // Sync route from URL path, query params (?booking=...&payment=return), or hash
   useEffect(() => {
     const checkPath = () => {
-      const path = window.location.pathname;
+      const rawPath = window.location.pathname;
+      const path = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') : rawPath;
       const hash = window.location.hash.replace('#', '');
       const params = new URLSearchParams(window.location.search);
-      const queryBooking = params.get('booking') || params.get('referenceCode');
+      const queryBooking =
+        params.get('booking') ||
+        params.get('referenceCode') ||
+        params.get('orderId') ||
+        params.get('reference') ||
+        params.get('id');
       const paymentParam = params.get('payment');
+      const actionParam = params.get('action');
+
+      if (actionParam === 'tracker') {
+        setIsTrackerOpen(true);
+      }
+
+      if (path === '/payment/result') {
+        setPaymentBookingNumber(null);
+        setReturnedFromGateway(false);
+        setPaymentResultIdentifier(queryBooking ? queryBooking.trim().toUpperCase() : null);
+        setCurrentPage('payment-result');
+        return;
+      }
+
+      if (path === '/payment/success') {
+        setPaymentBookingNumber(null);
+        setReturnedFromGateway(false);
+        setPaymentResultIdentifier(queryBooking ? queryBooking.trim().toUpperCase() : null);
+        setCurrentPage('payment-success');
+        return;
+      }
+
+      if (path === '/payment/pending') {
+        setPaymentBookingNumber(null);
+        setReturnedFromGateway(false);
+        setPaymentResultIdentifier(queryBooking ? queryBooking.trim().toUpperCase() : null);
+        setCurrentPage('payment-pending');
+        return;
+      }
+
+      if (path === '/booking/confirmation') {
+        setPaymentBookingNumber(null);
+        setReturnedFromGateway(false);
+        setPaymentResultIdentifier(queryBooking ? queryBooking.trim().toUpperCase() : null);
+        setCurrentPage('booking-confirmation');
+        return;
+      }
 
       if (queryBooking) {
         setPaymentBookingNumber(queryBooking.trim().toUpperCase());
@@ -54,16 +103,20 @@ export default function App() {
         setCurrentPage('driver');
       } else if (path === '/pesan-rental' || path === '/rental' || hash === 'rental') {
         setCurrentPage('rental-booking');
+      } else if (path === '/travel' || path === '/pesan-travel' || hash === 'travel') {
+        setCurrentPage('travel-booking');
       } else if (path === '/rental-mobil-listrik-surabaya') {
         setCurrentPage('seo-surabaya');
       } else if (path === '/rental-mobil-listrik-sidoarjo') {
         setCurrentPage('seo-sidoarjo');
       } else if (path.startsWith('/payment/')) {
-        const bNum = path.replace('/payment/', '');
-        if (bNum) {
-          setPaymentBookingNumber(bNum);
+        const bNum = decodeURIComponent(path.replace('/payment/', '')).trim();
+        if (bNum && bNum !== 'result' && bNum !== 'success' && bNum !== 'pending') {
+          setPaymentBookingNumber(bNum.toUpperCase());
           setReturnedFromGateway(Boolean(paymentParam));
         }
+      } else {
+        setCurrentPage('home');
       }
     };
 
@@ -86,6 +139,7 @@ export default function App() {
     if (page === 'admin') targetPath = '/admin';
     else if (page === 'driver') targetPath = '/driver';
     else if (page === 'rental-booking' || page === 'rental') targetPath = '/pesan-rental';
+    else if (page === 'travel-booking' || page === 'travel') targetPath = '/travel';
     else if (page === 'seo-surabaya') targetPath = '/rental-mobil-listrik-surabaya';
     else if (page === 'seo-sidoarjo') targetPath = '/rental-mobil-listrik-sidoarjo';
     try {
@@ -102,6 +156,11 @@ export default function App() {
     handleNavigatePage('rental-booking');
   };
 
+  // Handler ke Halaman Layanan Travel
+  const handleOpenTravel = () => {
+    handleNavigatePage('travel-booking');
+  };
+
   const handleOpenTrackerWithCode = (code: string) => {
     setTrackerCode(code);
     setIsTrackerOpen(true);
@@ -115,6 +174,40 @@ export default function App() {
     }, 400);
   };
 
+  // Automatic transition from checkout modal to dedicated /payment/result page (zero user clicks needed)
+  const handleRedirectToPaymentResult = (bookingNumber: string) => {
+    const clean = bookingNumber.trim().toUpperCase();
+    setPaymentBookingNumber(null);
+    setReturnedFromGateway(false);
+    setPaymentResultIdentifier(clean);
+    setCurrentPage('payment-result');
+    try {
+      window.history.pushState(null, '', `/payment/result?booking=${encodeURIComponent(clean)}`);
+    } catch {
+      // Fallback in restricted iframe
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Automatic return after 10-second verified payment countdown to permanent booking confirmation page
+  const handleAutoReturnToBookingConfirmation = (bookingNumber: string) => {
+    const clean = bookingNumber.trim().toUpperCase();
+    setPaymentBookingNumber(null);
+    setReturnedFromGateway(false);
+    setPaymentResultIdentifier(clean);
+    setCurrentPage('booking-confirmation');
+    try {
+      window.history.replaceState(
+        null,
+        '',
+        `/booking/confirmation?booking=${encodeURIComponent(clean)}`
+      );
+    } catch {
+      // Fallback in restricted iframe
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   // Render Admin Dashboard Page (Halaman Penuh, Bukan Jendela Mengambang)
   if (currentPage === 'admin') {
     return <AdminDashboard onBackHome={() => handleNavigatePage('home')} />;
@@ -123,6 +216,87 @@ export default function App() {
   // Render Driver Portal Page
   if (currentPage === 'driver') {
     return <DriverPortal onBackHome={() => handleNavigatePage('home')} />;
+  }
+
+  // Render Dedicated Post-Payment Result & Booking Confirmation Pages
+  if (
+    currentPage === 'payment-result' ||
+    currentPage === 'payment-success' ||
+    currentPage === 'payment-pending' ||
+    currentPage === 'booking-confirmation'
+  ) {
+    return (
+      <div className="min-h-screen flex flex-col bg-slate-50 font-sans text-slate-900">
+        <Navbar
+          currentPage={currentPage}
+          onNavigatePage={handleNavigatePage}
+          onOpenRental={() => handleOpenRental()}
+          onOpenTravel={handleOpenTravel}
+          onOpenTracker={() => setIsTrackerOpen(true)}
+        />
+        <main className="flex-1">
+          <PaymentResultPage
+            routeMode={
+              currentPage === 'booking-confirmation'
+                ? 'confirmation'
+                : currentPage === 'payment-pending'
+                ? 'pending'
+                : currentPage === 'payment-success'
+                ? 'success'
+                : 'result'
+            }
+            initialBookingIdentifier={paymentResultIdentifier}
+            onBackHome={() => handleNavigatePage('home')}
+            onOpenTracker={handleOpenTrackerWithCode}
+            onOpenRental={() => handleOpenRental()}
+            onAutoReturnToConfirmation={handleAutoReturnToBookingConfirmation}
+          />
+        </main>
+        <Footer
+          onNavigatePage={handleNavigatePage}
+          onOpenRental={() => handleOpenRental()}
+          onOpenTravel={handleOpenTravel}
+          onOpenCs={() => setIsCsOpen(true)}
+        />
+
+        <BookingTrackerModal
+          isOpen={isTrackerOpen}
+          initialCode={trackerCode}
+          onClose={() => setIsTrackerOpen(false)}
+          onOpenPayment={(bNum) => {
+            setReturnedFromGateway(false);
+            setPaymentBookingNumber(bNum);
+          }}
+        />
+
+        <PaymentModal
+          isOpen={Boolean(paymentBookingNumber)}
+          bookingNumber={paymentBookingNumber}
+          returnedFromGateway={returnedFromGateway}
+          onClose={() => {
+            setPaymentBookingNumber(null);
+            setReturnedFromGateway(false);
+          }}
+          onPaymentSuccess={handlePaymentSuccess}
+          onRedirectToPaymentResult={handleRedirectToPaymentResult}
+        />
+
+        <CustomerServiceWidget
+          isOpen={isCsOpen}
+          onToggle={() => setIsCsOpen((prev) => !prev)}
+          onClose={() => setIsCsOpen(false)}
+        />
+
+        <MobileAppBottomNav
+          currentPage={currentPage}
+          onNavigateHome={() => handleNavigatePage('home')}
+          onOpenRental={() => handleOpenRental()}
+          onOpenTravel={handleOpenTravel}
+          onOpenTracker={() => setIsTrackerOpen(true)}
+        />
+        <PWAConnectivityAndUpdate />
+      </div>
+    );
   }
 
   // Render Dedicated Fixed Rental Booking Page (Bukan Jendela Mengambang)
@@ -146,6 +320,7 @@ export default function App() {
             setReturnedFromGateway(false);
           }}
           onPaymentSuccess={handlePaymentSuccess}
+          onRedirectToPaymentResult={handleRedirectToPaymentResult}
         />
 
         <BookingTrackerModal
@@ -163,6 +338,83 @@ export default function App() {
           onToggle={() => setIsCsOpen((prev) => !prev)}
           onClose={() => setIsCsOpen(false)}
         />
+
+        <MobileAppBottomNav
+          currentPage={currentPage}
+          onNavigateHome={() => handleNavigatePage('home')}
+          onOpenRental={() => handleOpenRental()}
+          onOpenTravel={handleOpenTravel}
+          onOpenTracker={() => setIsTrackerOpen(true)}
+        />
+        <PWAInstallBanner />
+        <PWAConnectivityAndUpdate />
+      </div>
+    );
+  }
+
+  // Render Dedicated Travel Booking Page (Surabaya → Jawa Timur & Jawa Tengah)
+  if (currentPage === 'travel-booking') {
+    return (
+      <div className="min-h-screen flex flex-col bg-slate-50 font-sans text-slate-900">
+        <Navbar
+          currentPage={currentPage}
+          onNavigatePage={handleNavigatePage}
+          onOpenRental={() => handleOpenRental()}
+          onOpenTravel={handleOpenTravel}
+          onOpenTracker={() => setIsTrackerOpen(true)}
+        />
+        <main className="flex-1">
+          <TravelBookingPage
+            onBackHome={() => handleNavigatePage('home')}
+            onOpenRental={() => handleOpenRental()}
+            onOpenPaymentModal={(bNum) => setPaymentBookingNumber(bNum)}
+            onOpenTracker={handleOpenTrackerWithCode}
+          />
+        </main>
+        <Footer
+          onNavigatePage={handleNavigatePage}
+          onOpenRental={() => handleOpenRental()}
+          onOpenTravel={handleOpenTravel}
+          onOpenCs={() => setIsCsOpen(true)}
+        />
+
+        <PaymentModal
+          isOpen={Boolean(paymentBookingNumber)}
+          bookingNumber={paymentBookingNumber}
+          returnedFromGateway={returnedFromGateway}
+          onClose={() => {
+            setPaymentBookingNumber(null);
+            setReturnedFromGateway(false);
+          }}
+          onPaymentSuccess={handlePaymentSuccess}
+          onRedirectToPaymentResult={handleRedirectToPaymentResult}
+        />
+
+        <BookingTrackerModal
+          isOpen={isTrackerOpen}
+          initialCode={trackerCode}
+          onClose={() => setIsTrackerOpen(false)}
+          onOpenPayment={(bNum) => {
+            setReturnedFromGateway(false);
+            setPaymentBookingNumber(bNum);
+          }}
+        />
+
+        <CustomerServiceWidget
+          isOpen={isCsOpen}
+          onToggle={() => setIsCsOpen((prev) => !prev)}
+          onClose={() => setIsCsOpen(false)}
+        />
+
+        <MobileAppBottomNav
+          currentPage={currentPage}
+          onNavigateHome={() => handleNavigatePage('home')}
+          onOpenRental={() => handleOpenRental()}
+          onOpenTravel={handleOpenTravel}
+          onOpenTracker={() => setIsTrackerOpen(true)}
+        />
+        <PWAInstallBanner />
+        <PWAConnectivityAndUpdate />
       </div>
     );
   }
@@ -177,6 +429,7 @@ export default function App() {
           currentPage={currentPage}
           onNavigatePage={handleNavigatePage}
           onOpenRental={() => handleOpenRental()}
+          onOpenTravel={handleOpenTravel}
           onOpenTracker={() => setIsTrackerOpen(true)}
         />
         <main className="flex-1">
@@ -189,6 +442,7 @@ export default function App() {
         <Footer
           onNavigatePage={handleNavigatePage}
           onOpenRental={() => handleOpenRental()}
+          onOpenTravel={handleOpenTravel}
           onOpenCs={() => setIsCsOpen(true)}
         />
 
@@ -201,6 +455,7 @@ export default function App() {
             setReturnedFromGateway(false);
           }}
           onPaymentSuccess={handlePaymentSuccess}
+          onRedirectToPaymentResult={handleRedirectToPaymentResult}
         />
         <BookingTrackerModal
           isOpen={isTrackerOpen}
@@ -217,6 +472,16 @@ export default function App() {
           onToggle={() => setIsCsOpen((prev) => !prev)}
           onClose={() => setIsCsOpen(false)}
         />
+
+        <MobileAppBottomNav
+          currentPage={currentPage}
+          onNavigateHome={() => handleNavigatePage('home')}
+          onOpenRental={() => handleOpenRental()}
+          onOpenTravel={handleOpenTravel}
+          onOpenTracker={() => setIsTrackerOpen(true)}
+        />
+        <PWAInstallBanner />
+        <PWAConnectivityAndUpdate />
       </div>
     );
   }
@@ -230,6 +495,7 @@ export default function App() {
         currentPage={currentPage}
         onNavigatePage={handleNavigatePage}
         onOpenRental={() => handleOpenRental()}
+        onOpenTravel={handleOpenTravel}
         onOpenTracker={() => setIsTrackerOpen(true)}
       />
 
@@ -237,6 +503,7 @@ export default function App() {
         {/* SECTION 2 — HERO */}
         <Hero
           onOpenRental={() => handleOpenRental()}
+          onOpenTravel={handleOpenTravel}
           onOpenCs={() => setIsCsOpen(true)}
         />
 
@@ -252,6 +519,7 @@ export default function App() {
         <ServicesAndPackages
           pricingList={pricingList}
           onOpenRental={prefill => handleOpenRental(prefill)}
+          onOpenTravel={handleOpenTravel}
         />
 
         {/* SECTION 7 — ULASAN PELANGGAN (DI ATAS FOOTER) */}
@@ -262,6 +530,7 @@ export default function App() {
       <Footer
         onNavigatePage={handleNavigatePage}
         onOpenRental={() => handleOpenRental()}
+        onOpenTravel={handleOpenTravel}
         onOpenCs={() => setIsCsOpen(true)}
       />
 
@@ -275,6 +544,7 @@ export default function App() {
           setReturnedFromGateway(false);
         }}
         onPaymentSuccess={handlePaymentSuccess}
+        onRedirectToPaymentResult={handleRedirectToPaymentResult}
       />
 
       <BookingTrackerModal
@@ -292,6 +562,16 @@ export default function App() {
         onToggle={() => setIsCsOpen((prev) => !prev)}
         onClose={() => setIsCsOpen(false)}
       />
+
+      <MobileAppBottomNav
+        currentPage={currentPage}
+        onNavigateHome={() => handleNavigatePage('home')}
+        onOpenRental={() => handleOpenRental()}
+        onOpenTravel={handleOpenTravel}
+        onOpenTracker={() => setIsTrackerOpen(true)}
+      />
+      <PWAInstallBanner />
+      <PWAConnectivityAndUpdate />
 
     </div>
   );

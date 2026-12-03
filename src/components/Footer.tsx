@@ -2,16 +2,19 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Logo } from './Logo';
 import { LiveryDividerStripe } from './EvLiveryDecals';
 import { Phone, Mail, MapPin, Headset } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallPrompt';
 
 interface FooterProps {
   onNavigatePage: (page: string) => void;
   onOpenRental: () => void;
+  onOpenTravel: () => void;
   onOpenCs: () => void;
 }
 
 export const Footer: React.FC<FooterProps> = ({
   onNavigatePage,
   onOpenRental,
+  onOpenTravel,
   onOpenCs
 }) => {
   const [copyrightClicks, setCopyrightClicks] = useState<number>(0);
@@ -46,7 +49,7 @@ export const Footer: React.FC<FooterProps> = ({
     <footer className="bg-brand-dark text-slate-300 border-t border-brand-teal/20 relative">
       <LiveryDividerStripe className="opacity-75" />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-10 pb-24 lg:pb-10">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 sm:gap-8 items-start">
           {/* Identitas Singkat */}
           <div className="space-y-2.5">
@@ -68,6 +71,14 @@ export const Footer: React.FC<FooterProps> = ({
                   className="font-sans font-medium text-slate-300 hover:text-brand-lime transition-colors cursor-pointer text-left py-0.5 block"
                 >
                   Pesan Rental Mobil (H-1)
+                </button>
+              </li>
+              <li>
+                <button
+                  onClick={onOpenTravel}
+                  className="font-sans font-medium text-slate-300 hover:text-brand-lime transition-colors cursor-pointer text-left py-0.5 block"
+                >
+                  Pesan Travel (Jatim &amp; Jateng)
                 </button>
               </li>
               <li>
@@ -100,14 +111,17 @@ export const Footer: React.FC<FooterProps> = ({
                 <span className="truncate">sjtrans.finance@gmail.com</span>
               </li>
             </ul>
-            <button
-              type="button"
-              onClick={onOpenCs}
-              className="inline-flex items-center gap-2 px-4 py-2.5 type-btn-sm text-white bg-brand-teal hover:bg-brand-teal-hover rounded-lg transition-colors shadow-xs cursor-pointer"
-            >
-              <Headset className="w-4 h-4 text-brand-lime shrink-0" />
-              <span>Hubungi CS Ana</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onOpenCs}
+                className="inline-flex items-center gap-2 px-4 py-2.5 type-btn-sm text-white bg-brand-teal hover:bg-brand-teal-hover rounded-lg transition-colors shadow-xs cursor-pointer min-h-[44px]"
+              >
+                <Headset className="w-4 h-4 text-brand-lime shrink-0" />
+                <span>Hubungi CS Ana</span>
+              </button>
+              <PWAInstallButton variant="footer" />
+            </div>
           </div>
         </div>
 

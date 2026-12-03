@@ -1,5 +1,5 @@
 import React from 'react';
-import { Calendar, Shield, Zap, Sparkles, Headset } from 'lucide-react';
+import { Calendar, Shield, Zap, Sparkles, Headset, Compass } from 'lucide-react';
 import {
   LiveryStripe,
   CornerStrapDecal,
@@ -9,10 +9,11 @@ import {
 
 interface HeroProps {
   onOpenRental: () => void;
+  onOpenTravel: () => void;
   onOpenCs: () => void;
 }
 
-export const Hero: React.FC<HeroProps> = ({ onOpenRental, onOpenCs }) => {
+export const Hero: React.FC<HeroProps> = ({ onOpenRental, onOpenTravel, onOpenCs }) => {
   return (
     <section className="relative overflow-hidden bg-radial-[at_top_right] from-brand-mint via-white to-white pt-8 pb-12 sm:pt-12 sm:pb-16 lg:pt-16 lg:pb-24 border-b border-brand-teal/15">
       
@@ -50,22 +51,30 @@ export const Hero: React.FC<HeroProps> = ({ onOpenRental, onOpenCs }) => {
             </h1>
 
             <p className="type-body-lg text-slate-600 max-w-xl">
-              Nikmati kenyamanan mobilitas ramah lingkungan bersama <strong className="font-semibold text-brand-primary">Surabaya EV Rent</strong> (Powered by Smart Journey). Layanan rental mobil listrik harian (H-1) di Surabaya dan Sidoarjo dengan armada modern VinFast VF e34 serta driver profesional bersertifikasi.
+              Nikmati kenyamanan mobilitas ramah lingkungan bersama <strong className="font-semibold text-brand-primary">Surabaya EV Rent</strong> (Powered by Smart Journey). Tersedia layanan <strong className="font-semibold text-brand-primary">Rental Mobil Listrik (H-1)</strong> di Surabaya &amp; Sidoarjo serta <strong className="font-semibold text-brand-primary">Travel</strong> dari Terminal Bungurasih Surabaya ke Jawa Timur &amp; Jawa Tengah.
             </p>
 
             {/* CTA Utama — Manrope 700, 14-15px */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
+            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3 pt-1">
               <button
                 onClick={onOpenRental}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 sm:px-7 py-3.5 type-btn text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm transition-all cursor-pointer min-h-[48px] whitespace-nowrap"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 type-btn text-white bg-brand-teal hover:bg-brand-teal-hover rounded-xl shadow-xs hover:shadow-sm transition-all cursor-pointer min-h-[48px] whitespace-nowrap"
               >
                 <Calendar className="w-4 h-4 sm:w-5 sm:h-5 text-brand-lime shrink-0" />
                 <span>Pesan Rental Mobil</span>
               </button>
               <button
                 type="button"
+                onClick={onOpenTravel}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 type-btn text-brand-primary bg-brand-lime hover:bg-brand-lime/90 rounded-xl shadow-xs hover:shadow-sm transition-all cursor-pointer min-h-[48px] whitespace-nowrap"
+              >
+                <Compass className="w-4 h-4 sm:w-5 sm:h-5 text-brand-primary shrink-0" />
+                <span>Pesan Travel</span>
+              </button>
+              <button
+                type="button"
                 onClick={onOpenCs}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 sm:px-7 py-3.5 type-btn text-brand-primary bg-white hover:bg-brand-mint border border-brand-teal/35 rounded-xl shadow-2xs hover:shadow-xs transition-all cursor-pointer min-h-[48px] whitespace-nowrap"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3.5 type-btn text-brand-primary bg-white hover:bg-brand-mint border border-brand-teal/35 rounded-xl shadow-2xs hover:shadow-xs transition-all cursor-pointer min-h-[48px] whitespace-nowrap"
               >
                 <Headset className="w-4 h-4 sm:w-5 sm:h-5 text-brand-teal shrink-0" />
                 <span>Tanya CS Ana</span>
@@ -186,7 +195,7 @@ export const Hero: React.FC<HeroProps> = ({ onOpenRental, onOpenCs }) => {
               <div className="space-y-2 pt-1">
                 <div className="flex items-center justify-between py-1.5 border-b border-slate-100 gap-2">
                   <span className="type-spec-label text-slate-500">Pilihan Layanan</span>
-                  <span className="type-spec-value text-brand-primary text-right">Rental Mobil Listrik (H-1)</span>
+                  <span className="type-spec-value text-brand-primary text-right">Rental Mobil &amp; Travel</span>
                 </div>
                 <div className="flex items-center justify-between py-1.5 border-b border-slate-100 gap-2">
                   <span className="type-spec-label text-slate-500">Paket Durasi</span>

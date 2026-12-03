@@ -282,3 +282,19 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Native-like standalone PWA feel on mobile */
+@media (display-mode: standalone) {
+  html,
+  body {
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+@media (max-width: 1023px) {
+  button,
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+}
