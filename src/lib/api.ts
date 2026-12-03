@@ -1,5 +1,8 @@
 import {
   ArtoPayLinkResponse,
+  AssistantChatContext,
+  AssistantChatReply,
+  AssistantFaqItem,
   AvailabilitySummary,
   PaymentDetails,
   RentalPricingItem,
@@ -89,6 +92,7 @@ async function apiRequest<T = any>(
   try {
     res = await fetch(url, {
       ...init,
+      cache: init.cache ?? 'no-store',
       headers,
     });
   } catch (networkErr: any) {
@@ -1254,5 +1258,74 @@ export const api = {
       'Gagal menghitung tarif taksi internal'
     );
     return json.data;
+  },
+
+  // --- EV Rent Assistant (Free DB-Driven Chatbot + Admin FAQ CRUD) ---
+  async sendAssistantMessage(
+    message: string,
+    context?: AssistantChatContext
+  ): Promise<AssistantChatReply> {
+    const json = await apiRequest<{ success: boolean; data: AssistantChatReply }>(
+      '/api/assistant/chat',
+      {
+        method: 'POST',
+        body: JSON.stringify({ message, context }),
+      },
+      'Gagal memproses pesan EV Rent Assistant'
+    );
+    return json.data;
+  },
+
+  async getAdminFaqs(adminPin: string): Promise<AssistantFaqItem[]> {
+    const json = await apiRequest<{ success: boolean; data: AssistantFaqItem[] }>(
+      '/api/admin/faqs',
+      { headers: { 'x-admin-key': adminPin } },
+      'Gagal memuat daftar FAQ'
+    );
+    return json.data || [];
+  },
+
+  async createAdminFaq(
+    adminPin: string,
+    payload: { question: string; keywords?: string; answer: string; category?: string; isActive?: boolean }
+  ): Promise<AssistantFaqItem> {
+    const json = await apiRequest<{ success: boolean; data: AssistantFaqItem }>(
+      '/api/admin/faqs',
+      {
+        method: 'POST',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify(payload),
+      },
+      'Gagal menambahkan FAQ'
+    );
+    return json.data;
+  },
+
+  async updateAdminFaq(
+    adminPin: string,
+    id: string,
+    payload: { question?: string; keywords?: string; answer?: string; category?: string; isActive?: boolean }
+  ): Promise<AssistantFaqItem> {
+    const json = await apiRequest<{ success: boolean; data: AssistantFaqItem }>(
+      `/api/admin/faqs/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        headers: { 'x-admin-key': adminPin },
+        body: JSON.stringify(payload),
+      },
+      'Gagal memperbarui FAQ'
+    );
+    return json.data;
+  },
+
+  async deleteAdminFaq(adminPin: string, id: string): Promise<{ success: boolean; message?: string }> {
+    return apiRequest(
+      `/api/admin/faqs/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        headers: { 'x-admin-key': adminPin },
+      },
+      'Gagal menghapus FAQ'
+    );
   },
 };

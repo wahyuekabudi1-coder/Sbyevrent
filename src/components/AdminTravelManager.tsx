@@ -478,18 +478,19 @@ export const AdminTravelManager: React.FC<AdminTravelManagerProps> = ({ adminPin
         officeLat: parsedConfirmedLat,
         officeLng: parsedConfirmedLng,
         baseFare: cleanTicketFare,
+        ratePerKm: parsedTaxiRate,
+        tripType,
         isActive: true,
+        calculatedRoute: calculatedPreview.route,
       };
 
-      if (editingCityId) {
-        await api.updateAdminTravelCity(adminPin, editingCityId, payload);
-        showSuccess(
-          `Rute Surabaya → ${cityName.trim()} berhasil diperbarui. Klik "Setujui Rute" pada daftar di bawah jika perlu mengaktifkannya bagi pelanggan.`
-        );
-      } else {
-        await api.addAdminTravelCity(adminPin, payload);
-        showSuccess(
-          `Rute Surabaya → ${cityName.trim()} berhasil disimpan. Klik "Setujui Rute" pada daftar di bawah agar tampil ke pelanggan.`
+      const savedRes = editingCityId
+        ? await api.updateAdminTravelCity(adminPin, editingCityId, payload)
+        : await api.addAdminTravelCity(adminPin, payload);
+
+      if (!savedRes?.success || !savedRes?.data?.id) {
+        throw new Error(
+          savedRes?.message || 'Server belum mengonfirmasi penyimpanan rute ke database.'
         );
       }
 
@@ -507,14 +508,20 @@ export const AdminTravelManager: React.FC<AdminTravelManagerProps> = ({ adminPin
       resetRouteForm();
       setMobileRouteOpen(false);
       await loadAll();
+      showSuccess(
+        savedRes.message ||
+          (editingCityId
+            ? `Rute Surabaya → ${payload.name} berhasil diperbarui permanen di database.`
+            : `Rute Surabaya → ${payload.name} berhasil disimpan permanen ke database.`)
+      );
     } catch (err: any) {
-      showError(err?.message || 'Gagal menyimpan rute Travel.');
+      showError(err?.message || 'Gagal menyimpan rute Travel ke database server.');
     } finally {
       setSavingRoute(false);
     }
   };
 
-  // Edit existing saved route — loads exact stored Latitude, Longitude, pin, and OSRM route onto map
+  // Edit existing saved route — loads exact stored Latitude, Longitude, pin, tripType, ratePerKm, and OSRM route onto map
   const handleEditSavedRoute = (c: TravelCityItem) => {
     const storedLat = Number(c.officeLat);
     const storedLng = Number(c.officeLng);
@@ -529,6 +536,12 @@ export const AdminTravelManager: React.FC<AdminTravelManagerProps> = ({ adminPin
     setLocationAddress(c.officeAddress || '');
     setOfficeNameOverride(c.officeName || '');
     setCustomerTicketFare(String(c.baseFare || 0));
+    if (c.tripType === 'one_way' || c.tripType === 'round_trip') {
+      setTripType(c.tripType);
+    }
+    if (typeof c.ratePerKm === 'number' && c.ratePerKm > 0) {
+      setTaxiRateInput(String(c.ratePerKm));
+    }
     setMapFocusTrigger((n) => n + 1);
     setNotice(null);
 
@@ -918,6 +931,21 @@ export const AdminTravelManager: React.FC<AdminTravelManagerProps> = ({ adminPin
           })}
         </div>
       </div>
+
+      {/* Peringatan Kritis jika Deployment Serverless Belum Terhubung Database Persisten */}
+      {overview?.database && !overview.database.persistent && (
+        <div className="px-4 py-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-xs sm:text-sm flex items-start gap-2.5">
+          <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="font-display font-bold">
+              Database Permanen Belum Terkonfigurasi di Deployment Serverless
+            </p>
+            <p className="text-xs text-amber-900 leading-relaxed">
+              Server saat ini masih berjalan di penyimpanan sementara (<code>/tmp</code>). Agar rute Travel tersimpan permanen dan tidak hilang setelah refresh atau deploy ulang, tambahkan <strong>TURSO_DATABASE_URL</strong> dan <strong>TURSO_AUTH_TOKEN</strong> di Environment Variables Vercel lalu lakukan redeploy.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Feedback Banner (Visible outside Mobile Sheet) */}
       {notice && !mobileRouteOpen && (

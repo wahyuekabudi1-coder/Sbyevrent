@@ -1,6 +1,10 @@
 import express, { Request, Response, NextFunction } from 'express';
 import { apiRouter } from '../server/routes.ts';
-import { ensureDatabaseReady } from '../server/db.ts';
+import {
+  DatabaseConfigurationError,
+  ensureDatabaseReady,
+  sanitizeDbErrorMessage,
+} from '../server/db.ts';
 
 const app = express();
 app.disable('x-powered-by');
@@ -73,9 +77,12 @@ export function normalizeVercelApiPath(req: Request): string {
   return pathname;
 }
 
-// 1. FIRST MIDDLEWARE: Diagnostic header + path recovery + safe request log (BEFORE raw body & routers!)
+// 1. FIRST MIDDLEWARE: Diagnostic header + no-cache + path recovery + safe request log (BEFORE raw body & routers!)
 app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-SJT-API-Handler', 'vercel-express');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   const canonicalPath = normalizeVercelApiPath(req);
   console.info('[API:Vercel] Request received', {
     method: req.method,
@@ -161,13 +168,25 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 });
 
 // 5. Ensure database is ready per serverless cold start (return clean JSON on failure, never HTML)
-app.use(async (_req: Request, res: Response, next: NextFunction) => {
+// Note: GET /api/health bypasses this gate so operators can inspect exact, secret-free DB diagnostics.
+app.use(async (req: Request, res: Response, next: NextFunction) => {
+  if (req.method === 'GET' && (req.path === '/api/health' || req.path === '/health')) {
+    return next();
+  }
   try {
     await ensureDatabaseReady();
     next();
   } catch (error: any) {
-    console.error('[API:Vercel] DB init error:', error?.message || 'Database initialization failed');
-    return res.status(500).json({
+    if (error instanceof DatabaseConfigurationError) {
+      console.error('[API:Vercel] DB fail-closed:', error.code);
+      return res.status(error.status).json({
+        success: false,
+        code: error.code,
+        message: error.message,
+      });
+    }
+    console.error('[API:Vercel] DB init error:', sanitizeDbErrorMessage(error));
+    return res.status(503).json({
       success: false,
       code: 'DB_INIT_FAILED',
       message: 'Gagal menginisialisasi koneksi database server.',

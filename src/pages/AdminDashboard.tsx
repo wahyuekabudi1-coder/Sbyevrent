@@ -5,11 +5,12 @@ import {
   Loader2, KeyRound, ExternalLink, Search,
   AlertCircle, ChevronRight, ChevronLeft, Bell, Trash2, Edit3,
   UserCheck, Check, X, CreditCard, Database,
-  MessageSquare, Star, XCircle, Compass, Menu, LogOut
+  MessageSquare, Star, XCircle, Compass, Menu, LogOut, HelpCircle
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { Logo } from '../components/Logo';
 import { AdminTravelManager } from '../components/AdminTravelManager';
+import { AdminFaqManager } from '../components/AdminFaqManager';
 import { AdminConfirmDialog } from '../components/AdminConfirmDialog';
 
 interface AdminDashboardProps {
@@ -25,7 +26,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
 
   // Menu Pengelola
   const [activeTab, setActiveTab] = useState<
-    'analytics' | 'vehicles' | 'calendar' | 'bookings' | 'travel' | 'reviews' | 'pricing'
+    'analytics' | 'vehicles' | 'calendar' | 'bookings' | 'travel' | 'reviews' | 'pricing' | 'faqs'
   >('analytics');
 
   // Lonceng Notifikasi Order Baru & Sheet Mobile "Lainnya"
@@ -543,6 +544,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
     { id: 'calendar', label: 'Kalender', icon: Calendar },
     { id: 'bookings', label: 'Data Pemesanan', icon: FileText, badge: pendingBookings.length },
     { id: 'travel', label: 'Manajemen Travel', icon: Compass },
+    { id: 'faqs', label: 'FAQ Chatbot', icon: HelpCircle },
     { id: 'reviews', label: 'Ulasan', icon: MessageSquare, badge: pendingReviewsCount },
     { id: 'pricing', label: 'Pengaturan Tarif', icon: Settings },
   ];
@@ -2422,6 +2424,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
           {activeTab === 'travel' && <AdminTravelManager adminPin={adminPin} />}
 
           {/* ========================================================================= */}
+          {/* MENU: KELOLA FAQ EV RENT ASSISTANT                                        */}
+          {/* ========================================================================= */}
+          {activeTab === 'faqs' && <AdminFaqManager adminPin={adminPin} />}
+
+          {/* ========================================================================= */}
           {/* MENU 5: PENGATURAN TARIF */}
           {/* ========================================================================= */}
           {activeTab === 'pricing' && (
@@ -2764,7 +2771,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
             type="button"
             onClick={() => setShowMobileMoreSheet(true)}
             className={`relative flex flex-col items-center justify-center gap-1 text-[11px] font-display transition-colors cursor-pointer ${
-              ['calendar', 'pricing', 'reviews'].includes(activeTab)
+              ['calendar', 'pricing', 'reviews', 'faqs'].includes(activeTab)
                 ? 'text-brand-emerald font-bold'
                 : 'text-slate-500 font-medium'
             }`}
@@ -2810,6 +2817,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
 
             <div className="space-y-1.5">
               {[
+                { id: 'faqs', label: 'FAQ Chatbot Assistant', icon: HelpCircle },
                 { id: 'calendar', label: 'Kalender Booking', icon: Calendar },
                 { id: 'pricing', label: 'Pengaturan Tarif Rental', icon: Settings },
                 { id: 'reviews', label: 'Moderasi Ulasan', icon: MessageSquare, badge: pendingReviewsCount },

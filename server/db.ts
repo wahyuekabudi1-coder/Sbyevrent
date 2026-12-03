@@ -1,9 +1,13 @@
+import 'dotenv/config';
+import type { Request, Response, NextFunction } from 'express';
 import type BetterSqlite3 from 'better-sqlite3';
 import { createClient, type Client, type InArgs } from '@libsql/client';
 import path from 'path';
 import fs from 'fs';
 
 export type DatabaseMode = 'turso-libsql' | 'local-sqlite' | 'ephemeral-tmp-sqlite';
+
+export const CURRENT_SCHEMA_VERSION = 4;
 
 export interface DbExecutor {
   all<T = any>(sql: string, params?: any[]): Promise<T[]>;
@@ -12,70 +16,341 @@ export interface DbExecutor {
   exec(sql: string): Promise<void>;
 }
 
-const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
-
-function resolveTursoUrl(): string | null {
-  const tursoUrl = (process.env.TURSO_DATABASE_URL || '').trim();
-  if (tursoUrl) return tursoUrl;
-
-  const dbUrl = (process.env.DATABASE_URL || '').trim();
-  if (dbUrl.startsWith('libsql://') || dbUrl.startsWith('https://') || dbUrl.startsWith('http://')) {
-    return dbUrl;
-  }
-  return null;
+export interface DatabaseConfigDiagnostics {
+  mode: DatabaseMode;
+  persistent: boolean;
+  productionVerifiedPersistent: boolean;
+  isVercel: boolean;
+  isVercelProduction: boolean;
+  isServerless: boolean;
+  tursoUrlConfigured: boolean;
+  tursoUrlSource: string | null;
+  tursoUrlProtocolValid: boolean;
+  tursoAuthTokenConfigured: boolean;
+  tursoAuthTokenSource: string | null;
+  tursoConfigValid: boolean;
+  failClosedTriggered: boolean;
+  configErrorCode: string | null;
+  configErrorMessage: string | null;
+  schemaVersion: number;
 }
 
-const remoteUrl = resolveTursoUrl();
-const remoteAuthToken = (process.env.TURSO_AUTH_TOKEN || '').trim() || undefined;
+export class DatabaseConfigurationError extends Error {
+  public readonly code: string;
+  public readonly status: number;
+
+  constructor(code: string, message: string, status = 503) {
+    super(message);
+    this.name = 'DatabaseConfigurationError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+const ALLOWED_LIBSQL_PROTOCOLS = new Set(['libsql:', 'https:', 'http:', 'wss:', 'ws:']);
+const REMOTE_AUTH_REQUIRED_PROTOCOLS = new Set(['libsql:', 'https:', 'wss:']);
+const ALLOWED_MIGRATION_TABLES = new Set([
+  'vehicles',
+  'bookings',
+  'travel_bookings',
+  'travel_cities',
+  'travel_city_routes',
+  'travel_settings',
+  'travel_provinces',
+  'travel_schedules',
+  'assistant_faqs',
+]);
+
+/**
+ * Scrubs URLs, tokens, or credential patterns from any error message so
+ * database diagnostics never leak secrets in logs or API responses.
+ */
+export function sanitizeDbErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Database error');
+  return raw
+    .replace(/(?:libsql|https?|wss?):\/\/[^\s'"`]+/gi, '[REDACTED_DB_URL]')
+    .replace(/(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '[REDACTED_AUTH]')
+    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED_TOKEN]')
+    .replace(/(?:authToken|token|password|secret|key)\s*[:=]\s*[^\s,;'"`]+/gi, '[REDACTED_SECRET]')
+    .slice(0, 320);
+}
+
+function getRuntimeFlags() {
+  const isVercel = Boolean(process.env.VERCEL);
+  const vercelEnv = (process.env.VERCEL_ENV || '').trim().toLowerCase();
+  const nodeEnv = (process.env.NODE_ENV || '').trim().toLowerCase();
+  const isVercelProduction = Boolean(
+    isVercel && (vercelEnv === 'production' || (!vercelEnv && nodeEnv === 'production'))
+  );
+  const isServerless = Boolean(isVercel || process.env.AWS_LAMBDA_FUNCTION_NAME);
+  return { isVercel, isVercelProduction, isServerless };
+}
+
+interface ResolvedTursoInspection {
+  config: { url: string; authToken?: string } | null;
+  tursoUrlConfigured: boolean;
+  tursoUrlSource: string | null;
+  tursoUrlProtocolValid: boolean;
+  tursoAuthTokenConfigured: boolean;
+  tursoAuthTokenSource: string | null;
+  tursoConfigValid: boolean;
+  configErrorCode: string | null;
+  configErrorMessage: string | null;
+}
+
+function inspectTursoConfig(): ResolvedTursoInspection {
+  const urlCandidates: Array<[string, string | undefined]> = [
+    ['TURSO_DATABASE_URL', process.env.TURSO_DATABASE_URL],
+    ['LIBSQL_URL', process.env.LIBSQL_URL],
+    ['LIBSQL_DATABASE_URL', process.env.LIBSQL_DATABASE_URL],
+    ['DATABASE_URL', process.env.DATABASE_URL],
+  ];
+
+  const tokenCandidates: Array<[string, string | undefined]> = [
+    ['TURSO_AUTH_TOKEN', process.env.TURSO_AUTH_TOKEN],
+    ['LIBSQL_AUTH_TOKEN', process.env.LIBSQL_AUTH_TOKEN],
+    ['DATABASE_AUTH_TOKEN', process.env.DATABASE_AUTH_TOKEN],
+    ['TURSO_TOKEN', process.env.TURSO_TOKEN],
+  ];
+
+  let foundUrlSource: string | null = null;
+  let foundRawUrl = '';
+  for (const [name, raw] of urlCandidates) {
+    const trimmed = (raw || '').trim();
+    if (trimmed) {
+      foundUrlSource = name;
+      foundRawUrl = trimmed;
+      break;
+    }
+  }
+
+  let foundTokenSource: string | null = null;
+  let foundAuthToken: string | undefined;
+  for (const [name, raw] of tokenCandidates) {
+    const trimmed = (raw || '').trim();
+    if (trimmed) {
+      foundTokenSource = name;
+      foundAuthToken = trimmed;
+      break;
+    }
+  }
+
+  const tursoUrlConfigured = Boolean(foundUrlSource);
+  const tursoAuthTokenConfigured = Boolean(foundTokenSource);
+
+  if (!tursoUrlConfigured) {
+    return {
+      config: null,
+      tursoUrlConfigured: false,
+      tursoUrlSource: null,
+      tursoUrlProtocolValid: false,
+      tursoAuthTokenConfigured,
+      tursoAuthTokenSource: foundTokenSource,
+      tursoConfigValid: false,
+      configErrorCode: null,
+      configErrorMessage: null,
+    };
+  }
+
+  let parsedUrl: URL | null = null;
+  try {
+    parsedUrl = new URL(foundRawUrl);
+  } catch {
+    parsedUrl = null;
+  }
+
+  if (!parsedUrl || !ALLOWED_LIBSQL_PROTOCOLS.has(parsedUrl.protocol) || !parsedUrl.hostname) {
+    return {
+      config: null,
+      tursoUrlConfigured: true,
+      tursoUrlSource: foundUrlSource,
+      tursoUrlProtocolValid: false,
+      tursoAuthTokenConfigured,
+      tursoAuthTokenSource: foundTokenSource,
+      tursoConfigValid: false,
+      configErrorCode: 'TURSO_DATABASE_URL_INVALID',
+      configErrorMessage: `Format ${foundUrlSource} tidak valid untuk Turso/libSQL. Gunakan URL berawalan libsql:// atau https:// yang sah.`,
+    };
+  }
+
+  const hostnameLower = parsedUrl.hostname.toLowerCase();
+  const isLoopbackHost =
+    hostnameLower === 'localhost' || hostnameLower === '127.0.0.1' || hostnameLower === '::1';
+  const requiresAuthToken = REMOTE_AUTH_REQUIRED_PROTOCOLS.has(parsedUrl.protocol) && !isLoopbackHost;
+
+  if (requiresAuthToken && !tursoAuthTokenConfigured) {
+    return {
+      config: null,
+      tursoUrlConfigured: true,
+      tursoUrlSource: foundUrlSource,
+      tursoUrlProtocolValid: true,
+      tursoAuthTokenConfigured: false,
+      tursoAuthTokenSource: null,
+      tursoConfigValid: false,
+      configErrorCode: 'TURSO_AUTH_TOKEN_MISSING',
+      configErrorMessage:
+        'TURSO_AUTH_TOKEN wajib dikonfigurasi bersama TURSO_DATABASE_URL untuk koneksi Turso/libSQL remote.',
+    };
+  }
+
+  return {
+    config: { url: foundRawUrl, authToken: foundAuthToken },
+    tursoUrlConfigured: true,
+    tursoUrlSource: foundUrlSource,
+    tursoUrlProtocolValid: true,
+    tursoAuthTokenConfigured,
+    tursoAuthTokenSource: foundTokenSource,
+    tursoConfigValid: true,
+    configErrorCode: null,
+    configErrorMessage: null,
+  };
+}
 
 let libsqlClient: Client | null = null;
+let libsqlResolved = false;
 let sqliteDb: BetterSqlite3.Database | null = null;
 let sqliteInitPromise: Promise<BetterSqlite3.Database> | null = null;
-let dbMode: DatabaseMode = remoteUrl
-  ? 'turso-libsql'
-  : isServerless
-  ? 'ephemeral-tmp-sqlite'
-  : 'local-sqlite';
+let observedSchemaVersion = 0;
 
-if (remoteUrl) {
-  libsqlClient = createClient({
-    url: remoteUrl,
-    authToken: remoteAuthToken,
-  });
+function computeCurrentDiagnostics(): DatabaseConfigDiagnostics {
+  const { isVercel, isVercelProduction, isServerless } = getRuntimeFlags();
+  const turso = inspectTursoConfig();
+
+  let mode: DatabaseMode;
+  let failClosedTriggered = false;
+  let configErrorCode = turso.configErrorCode;
+  let configErrorMessage = turso.configErrorMessage;
+
+  if (turso.tursoConfigValid && turso.config) {
+    mode = 'turso-libsql';
+  } else if (isServerless) {
+    mode = 'ephemeral-tmp-sqlite';
+    if (isVercelProduction) {
+      failClosedTriggered = true;
+      if (!configErrorCode) {
+        configErrorCode = 'PERSISTENT_DATABASE_REQUIRED';
+        configErrorMessage =
+          'Vercel Production wajib menggunakan database persisten Turso/libSQL. Konfigurasikan TURSO_DATABASE_URL dan TURSO_AUTH_TOKEN pada Environment Variables Vercel (Production) lalu redeploy.';
+      }
+    }
+  } else {
+    mode = 'local-sqlite';
+    // If a Turso URL was explicitly configured locally but invalid/missing token, fail closed instead of silently writing to local SQLite
+    if (turso.tursoUrlConfigured && !turso.tursoConfigValid) {
+      failClosedTriggered = true;
+    }
+  }
+
+  const persistent = mode !== 'ephemeral-tmp-sqlite' && !failClosedTriggered;
+  const productionVerifiedPersistent = mode === 'turso-libsql' && turso.tursoConfigValid && !failClosedTriggered;
+
+  return {
+    mode,
+    persistent,
+    productionVerifiedPersistent,
+    isVercel,
+    isVercelProduction,
+    isServerless,
+    tursoUrlConfigured: turso.tursoUrlConfigured,
+    tursoUrlSource: turso.tursoUrlSource,
+    tursoUrlProtocolValid: turso.tursoUrlProtocolValid,
+    tursoAuthTokenConfigured: turso.tursoAuthTokenConfigured,
+    tursoAuthTokenSource: turso.tursoAuthTokenSource,
+    tursoConfigValid: turso.tursoConfigValid,
+    failClosedTriggered,
+    configErrorCode,
+    configErrorMessage,
+    schemaVersion: observedSchemaVersion,
+  };
+}
+
+function assertDatabaseConfigurationAllowed(): ResolvedTursoInspection {
+  const diag = computeCurrentDiagnostics();
+  const turso = inspectTursoConfig();
+
+  if (diag.failClosedTriggered) {
+    throw new DatabaseConfigurationError(
+      diag.configErrorCode || 'PERSISTENT_DATABASE_REQUIRED',
+      diag.configErrorMessage ||
+        'Konfigurasi database persisten belum valid untuk environment ini.',
+      503
+    );
+  }
+
+  return turso;
+}
+
+function getLibSqlClient(): Client | null {
+  const turso = assertDatabaseConfigurationAllowed();
+  if (!libsqlResolved) {
+    libsqlResolved = true;
+    if (turso.tursoConfigValid && turso.config) {
+      libsqlClient = createClient({
+        url: turso.config.url,
+        authToken: turso.config.authToken,
+      });
+    }
+  }
+  return libsqlClient;
+}
+
+function resolveLocalSqlitePath(): { dataDir: string; dbPath: string } {
+  const { isServerless } = getRuntimeFlags();
+  if (isServerless) {
+    return { dataDir: '/tmp', dbPath: path.join('/tmp', 'sjtrans.db') };
+  }
+
+  const customPath = (process.env.SJT_SQLITE_PATH || '').trim();
+  if (customPath) {
+    const resolved = path.resolve(customPath);
+    return { dataDir: path.dirname(resolved), dbPath: resolved };
+  }
+
+  const dataDir = path.resolve(process.cwd(), 'data');
+  return { dataDir, dbPath: path.join(dataDir, 'sjtrans.db') };
 }
 
 async function getSqliteInstance(): Promise<BetterSqlite3.Database> {
+  // Never allow SQLite fallback in Vercel Production or when explicit Turso config is invalid
+  assertDatabaseConfigurationAllowed();
+
   if (sqliteDb) return sqliteDb;
   if (!sqliteInitPromise) {
     sqliteInitPromise = (async () => {
-      const mod = await import('better-sqlite3');
-      const DatabaseCtor = mod.default;
-
-      const dataDir = isServerless ? '/tmp' : path.resolve(process.cwd(), 'data');
-      dbMode = isServerless ? 'ephemeral-tmp-sqlite' : 'local-sqlite';
-
-      if (isServerless) {
-        console.warn(
-          '[DB WARNING] Running on Vercel Serverless without TURSO_DATABASE_URL. Falling back to ephemeral /tmp SQLite. Configure TURSO_DATABASE_URL & TURSO_AUTH_TOKEN for permanent production persistence.'
+      const { isServerless, isVercelProduction } = getRuntimeFlags();
+      if (isVercelProduction) {
+        throw new DatabaseConfigurationError(
+          'PERSISTENT_DATABASE_REQUIRED',
+          'SQLite lokal/sementara (/tmp) dilarang pada Vercel Production. Konfigurasikan TURSO_DATABASE_URL dan TURSO_AUTH_TOKEN.',
+          503
         );
       }
 
-      try {
-        if (!fs.existsSync(dataDir)) {
-          fs.mkdirSync(dataDir, { recursive: true });
-        }
-      } catch (err) {
-        console.warn('[DB] Could not create data directory, using /tmp as fallback:', err);
+      const mod = await import('better-sqlite3');
+      const DatabaseCtor = mod.default;
+
+      const { dataDir, dbPath } = resolveLocalSqlitePath();
+
+      if (isServerless) {
+        console.warn(
+          '[DB WARNING] Running on serverless preview without TURSO_DATABASE_URL. Ephemeral /tmp SQLite is read-only for protected mutations; configure TURSO_DATABASE_URL & TURSO_AUTH_TOKEN for persistence.'
+        );
       }
 
-      const dbPath = path.join(dataDir, 'sjtrans.db');
+      if (!fs.existsSync(dataDir)) {
+        fs.mkdirSync(dataDir, { recursive: true });
+      }
+
       const instance = new DatabaseCtor(dbPath);
 
       try {
         instance.pragma('journal_mode = WAL');
+        instance.pragma('synchronous = FULL');
+        instance.pragma('wal_autocheckpoint = 100');
+        instance.pragma('busy_timeout = 5000');
         instance.pragma('foreign_keys = ON');
       } catch (err) {
-        console.warn('[DB Pragma warning]:', err);
+        console.warn('[DB Pragma warning]:', sanitizeDbErrorMessage(err));
       }
 
       sqliteDb = instance;
@@ -88,12 +363,49 @@ async function getSqliteInstance(): Promise<BetterSqlite3.Database> {
   return sqliteInitPromise;
 }
 
+export function checkpointDatabase(): void {
+  if (!sqliteDb) return;
+  try {
+    sqliteDb.pragma('wal_checkpoint(TRUNCATE)');
+  } catch (err) {
+    console.warn('[DB Checkpoint warning]:', sanitizeDbErrorMessage(err));
+  }
+}
+
+export function getDatabaseDiagnostics(): DatabaseConfigDiagnostics {
+  return computeCurrentDiagnostics();
+}
+
 export function getDatabaseMode(): DatabaseMode {
-  return dbMode;
+  return computeCurrentDiagnostics().mode;
 }
 
 export function isPersistentDatabase(): boolean {
-  return dbMode !== 'ephemeral-tmp-sqlite';
+  return computeCurrentDiagnostics().persistent;
+}
+
+export function getSchemaVersion(): number {
+  return observedSchemaVersion;
+}
+
+/**
+ * Shared Express middleware that blocks ANY data-mutating endpoint (INSERT/UPDATE/DELETE)
+ * whenever the runtime database is not persistent (e.g. serverless /tmp or fail-closed production).
+ */
+export function requirePersistentStorage(_req: Request, res: Response, next: NextFunction) {
+  const diag = computeCurrentDiagnostics();
+  if (!diag.persistent) {
+    return res.status(503).json({
+      success: false,
+      code: 'PERSISTENT_DATABASE_REQUIRED',
+      databaseMode: diag.mode,
+      persistentDatabase: false,
+      message:
+        diag.configErrorMessage ||
+        'Penyimpanan permanen belum aktif pada server ini (server masih menggunakan penyimpanan sementara /tmp). Konfigurasikan TURSO_DATABASE_URL dan TURSO_AUTH_TOKEN pada Environment Variables Vercel lalu redeploy agar data tersimpan permanen.',
+    });
+  }
+  return next();
 }
 
 function normalizeLibSqlRow<T>(row: Record<string, unknown>): T {
@@ -170,16 +482,36 @@ function createLibSqlExecutor(client: Client): DbExecutor {
   };
 }
 
-export const dbAdapter: DbExecutor = libsqlClient
-  ? createLibSqlExecutor(libsqlClient)
-  : createLazySqliteExecutor();
+export const dbAdapter: DbExecutor = {
+  async all<T = any>(sql: string, params: any[] = []): Promise<T[]> {
+    const remote = getLibSqlClient();
+    if (remote) return createLibSqlExecutor(remote).all<T>(sql, params);
+    return createLazySqliteExecutor().all<T>(sql, params);
+  },
+  async get<T = any>(sql: string, params: any[] = []): Promise<T | undefined> {
+    const remote = getLibSqlClient();
+    if (remote) return createLibSqlExecutor(remote).get<T>(sql, params);
+    return createLazySqliteExecutor().get<T>(sql, params);
+  },
+  async run(sql: string, params: any[] = []): Promise<{ changes: number }> {
+    const remote = getLibSqlClient();
+    if (remote) return createLibSqlExecutor(remote).run(sql, params);
+    return createLazySqliteExecutor().run(sql, params);
+  },
+  async exec(sql: string): Promise<void> {
+    const remote = getLibSqlClient();
+    if (remote) return createLibSqlExecutor(remote).exec(sql);
+    return createLazySqliteExecutor().exec(sql);
+  },
+};
 
 // Serialize async transactions on single local SQLite connection
 let sqliteTxQueue: Promise<unknown> = Promise.resolve();
 
 export async function dbTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {
-  if (libsqlClient) {
-    const tx = await libsqlClient.transaction('write');
+  const remote = getLibSqlClient();
+  if (remote) {
+    const tx = await remote.transaction('write');
     const txExec: DbExecutor = {
       async all<R = any>(sql: string, params: any[] = []): Promise<R[]> {
         const res = await tx.execute({ sql, args: toLibSqlArgs(params) });
@@ -235,12 +567,15 @@ export async function dbTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Prom
   return next;
 }
 
-async function safeAlterColumn(sql: string) {
-  try {
-    await dbAdapter.exec(sql);
-  } catch {
-    // Column already exists
+async function addColumnIfMissing(tableName: string, columnName: string, columnSqlDef: string): Promise<void> {
+  if (!ALLOWED_MIGRATION_TABLES.has(tableName)) {
+    throw new Error(`Unsupported migration table: ${tableName}`);
   }
+  const cols = await dbAdapter.all<{ name: string }>(`PRAGMA table_info(${tableName})`);
+  if (cols.some((c) => c.name === columnName)) {
+    return;
+  }
+  await dbAdapter.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnSqlDef};`);
 }
 
 let initPromise: Promise<void> | null = null;
@@ -255,7 +590,62 @@ export function ensureDatabaseReady(): Promise<void> {
   return initPromise;
 }
 
-export async function initDatabase(): Promise<void> {
+const TARGET_UNIQUE_RENTAL_INDEX_SQL = `
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_vehicle_rental_date
+  ON bookings(assigned_vehicle_id, booking_date)
+  WHERE service_type = 'rental'
+    AND assigned_vehicle_id IS NOT NULL
+    AND booking_status NOT IN ('cancelled')
+    AND payment_status NOT IN ('failed', 'expired', 'cancelled');
+`;
+
+/**
+ * Ensures the anti-double-booking unique index exists with the correct partial filter
+ * WITHOUT ever leaving a window where the unique constraint is dropped.
+ */
+async function ensureUniqueVehicleRentalIndexZeroGap(): Promise<void> {
+  const existingIndex = await dbAdapter.get<{ sql: string | null }>(
+    `SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_unique_vehicle_rental_date'`
+  );
+
+  if (!existingIndex) {
+    await dbAdapter.exec(TARGET_UNIQUE_RENTAL_INDEX_SQL);
+    return;
+  }
+
+  const normalizedSql = String(existingIndex.sql || '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  const hasExpectedFilter =
+    normalizedSql.includes("service_type = 'rental'") &&
+    normalizedSql.includes('assigned_vehicle_id is not null') &&
+    normalizedSql.includes("booking_status not in ('cancelled')") &&
+    normalizedSql.includes("payment_status not in ('failed', 'expired', 'cancelled')");
+
+  // Already up-to-date: do NOT drop or recreate!
+  if (hasExpectedFilter) {
+    return;
+  }
+
+  // Legacy index definition detected: create replacement guard unique index FIRST
+  // so double-booking remains blocked continuously during index swap.
+  await dbAdapter.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_vehicle_rental_date_guard
+    ON bookings(assigned_vehicle_id, booking_date)
+    WHERE service_type = 'rental'
+      AND assigned_vehicle_id IS NOT NULL
+      AND booking_status NOT IN ('cancelled')
+      AND payment_status NOT IN ('failed', 'expired', 'cancelled');
+  `);
+
+  await dbTransaction(async (tx) => {
+    await tx.exec(`DROP INDEX IF EXISTS idx_unique_vehicle_rental_date;`);
+    await tx.exec(TARGET_UNIQUE_RENTAL_INDEX_SQL);
+    await tx.exec(`DROP INDEX IF EXISTS idx_unique_vehicle_rental_date_guard;`);
+  });
+}
+
+async function runMigrationV1BaseSchema(): Promise<void> {
   await dbAdapter.exec(`
     -- Tabel Konfigurasi Sistem
     CREATE TABLE IF NOT EXISTS system_settings (
@@ -307,7 +697,7 @@ export async function initDatabase(): Promise<void> {
       UNIQUE(vehicle_model, city, duration_hours)
     );
 
-    -- Tabel Booking (Rental & Taksi)
+    -- Tabel Booking (Rental, Taksi & Travel)
     CREATE TABLE IF NOT EXISTS bookings (
       id TEXT PRIMARY KEY,
       booking_number TEXT UNIQUE NOT NULL,
@@ -427,7 +817,6 @@ export async function initDatabase(): Promise<void> {
     -- LAYANAN TRAVEL (MODUL TERPISAH DARI RENTAL MOBIL)
     -- =========================================================
 
-    -- 1. Pengaturan Layanan Travel (Singleton id = 'default')
     CREATE TABLE IF NOT EXISTS travel_settings (
       id TEXT PRIMARY KEY,
       is_active INTEGER NOT NULL DEFAULT 1,
@@ -443,7 +832,6 @@ export async function initDatabase(): Promise<void> {
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
-    -- 2. Provinsi Tujuan Travel
     CREATE TABLE IF NOT EXISTS travel_provinces (
       id TEXT PRIMARY KEY,
       name TEXT UNIQUE NOT NULL,
@@ -453,7 +841,6 @@ export async function initDatabase(): Promise<void> {
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
-    -- 3. Kota / Kabupaten Tujuan Travel (Lokasi Tujuan, Koordinat & Tarif)
     CREATE TABLE IF NOT EXISTS travel_cities (
       id TEXT PRIMARY KEY,
       province_id TEXT NOT NULL,
@@ -464,13 +851,14 @@ export async function initDatabase(): Promise<void> {
       office_lat REAL NOT NULL,
       office_lng REAL NOT NULL,
       base_fare INTEGER NOT NULL DEFAULT 0,
+      rate_per_km INTEGER NOT NULL DEFAULT 0,
+      trip_type TEXT NOT NULL DEFAULT 'both',
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (province_id) REFERENCES travel_provinces(id)
     );
 
-    -- 4. Rute Jalan Kota/Kabupaten Terhitung OSRM & Persetujuan Admin (Wajib Approved Sebelum Tampil ke Pelanggan)
     CREATE TABLE IF NOT EXISTS travel_city_routes (
       id TEXT PRIMARY KEY,
       city_id TEXT UNIQUE NOT NULL,
@@ -496,7 +884,6 @@ export async function initDatabase(): Promise<void> {
       FOREIGN KEY (city_id) REFERENCES travel_cities(id)
     );
 
-    -- 5. Jadwal Jam Keberangkatan Travel
     CREATE TABLE IF NOT EXISTS travel_schedules (
       id TEXT PRIMARY KEY,
       departure_time TEXT UNIQUE NOT NULL,
@@ -506,7 +893,6 @@ export async function initDatabase(): Promise<void> {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
-    -- 6. Detail Pemesanan Travel (Terhubung ke bookings.id dengan service_type = 'travel')
     CREATE TABLE IF NOT EXISTS travel_bookings (
       id TEXT PRIMARY KEY,
       booking_id TEXT UNIQUE NOT NULL,
@@ -551,111 +937,119 @@ export async function initDatabase(): Promise<void> {
       FOREIGN KEY (booking_id) REFERENCES bookings(id)
     );
 
-    -- 7. Pengaturan Internal Kalkulator Tarif Taksi Admin (TERPISAH TOTAL dari data publik & invoice pelanggan)
     CREATE TABLE IF NOT EXISTS travel_internal_taxi_settings (
       id TEXT PRIMARY KEY,
       taxi_rate_per_km INTEGER NOT NULL DEFAULT 0,
       default_passengers INTEGER NOT NULL DEFAULT 4,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS assistant_faqs (
+      id TEXT PRIMARY KEY,
+      question TEXT NOT NULL,
+      keywords TEXT NOT NULL DEFAULT '',
+      answer TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'umum',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
-  // Non-destructive additive migrations for pre-existing databases
-  await safeAlterColumn(`ALTER TABLE vehicles ADD COLUMN driver_name TEXT;`);
-  await safeAlterColumn(`ALTER TABLE vehicles ADD COLUMN driver_phone TEXT;`);
+  // Strictly additive, idempotent column checks (only executes ALTER TABLE when column is missing)
+  await addColumnIfMissing('vehicles', 'driver_name', 'TEXT');
+  await addColumnIfMissing('vehicles', 'driver_phone', 'TEXT');
 
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN unique_code INTEGER DEFAULT 0;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN admin_confirmed_at DATETIME;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN admin_notes TEXT;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN proof_image_url TEXT;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN transaction_ref TEXT;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN customer_email TEXT;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN payment_provider TEXT DEFAULT 'artopay';`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN payment_link_id TEXT;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN payment_url TEXT;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN payment_reference TEXT;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN payment_expires_at DATETIME;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN payment_paid_at DATETIME;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN provider_transaction_id TEXT;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN payment_callback_data TEXT;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN webhook_status TEXT DEFAULT 'waiting';`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN webhook_received_at DATETIME;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN payment_attempt_count INTEGER DEFAULT 0;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN booking_access_token TEXT;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN invoice_number TEXT;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN invoice_issued_at DATETIME;`);
-  await safeAlterColumn(`ALTER TABLE bookings ADD COLUMN invoice_access_token TEXT;`);
-  await safeAlterColumn(`ALTER TABLE travel_bookings ADD COLUMN return_date TEXT;`);
-  await safeAlterColumn(`ALTER TABLE travel_bookings ADD COLUMN return_time TEXT;`);
+  await addColumnIfMissing('bookings', 'unique_code', 'INTEGER DEFAULT 0');
+  await addColumnIfMissing('bookings', 'admin_confirmed_at', 'DATETIME');
+  await addColumnIfMissing('bookings', 'admin_notes', 'TEXT');
+  await addColumnIfMissing('bookings', 'proof_image_url', 'TEXT');
+  await addColumnIfMissing('bookings', 'transaction_ref', 'TEXT');
+  await addColumnIfMissing('bookings', 'customer_email', 'TEXT');
+  await addColumnIfMissing('bookings', 'payment_provider', "TEXT DEFAULT 'artopay'");
+  await addColumnIfMissing('bookings', 'payment_link_id', 'TEXT');
+  await addColumnIfMissing('bookings', 'payment_url', 'TEXT');
+  await addColumnIfMissing('bookings', 'payment_reference', 'TEXT');
+  await addColumnIfMissing('bookings', 'payment_expires_at', 'DATETIME');
+  await addColumnIfMissing('bookings', 'payment_paid_at', 'DATETIME');
+  await addColumnIfMissing('bookings', 'provider_transaction_id', 'TEXT');
+  await addColumnIfMissing('bookings', 'payment_callback_data', 'TEXT');
+  await addColumnIfMissing('bookings', 'webhook_status', "TEXT DEFAULT 'waiting'");
+  await addColumnIfMissing('bookings', 'webhook_received_at', 'DATETIME');
+  await addColumnIfMissing('bookings', 'payment_attempt_count', 'INTEGER DEFAULT 0');
+  await addColumnIfMissing('bookings', 'booking_access_token', 'TEXT');
+  await addColumnIfMissing('bookings', 'invoice_number', 'TEXT');
+  await addColumnIfMissing('bookings', 'invoice_issued_at', 'DATETIME');
+  await addColumnIfMissing('bookings', 'invoice_access_token', 'TEXT');
 
-  // Recreate partial unique index so cancelled/expired/failed bookings properly release vehicles
-  try {
-    await dbAdapter.exec(`DROP INDEX IF EXISTS idx_unique_vehicle_rental_date;`);
-    await dbAdapter.exec(`
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_vehicle_rental_date
-      ON bookings(assigned_vehicle_id, booking_date)
-      WHERE service_type = 'rental'
-        AND assigned_vehicle_id IS NOT NULL
-        AND booking_status NOT IN ('cancelled')
-        AND payment_status NOT IN ('failed', 'expired', 'cancelled');
-    `);
-  } catch (err) {
-    console.warn('[DB Index Notice]:', err);
-  }
-
-  // Helpful indexes for ArtoPay payment lookup, webhook deduplication, & Travel lookups
-  try {
-    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_payment_ref ON bookings(payment_reference);`);
-    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_payment_link ON bookings(payment_link_id);`);
-    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_provider_tx ON bookings(provider_transaction_id);`);
-    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_service_type ON bookings(service_type);`);
-    await dbAdapter.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_invoice_number ON bookings(invoice_number) WHERE invoice_number IS NOT NULL;`);
-    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_callbacks_ref ON payment_callbacks(reference_code);`);
-    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_callbacks_tx ON payment_callbacks(provider_transaction_id);`);
-    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_travel_cities_province ON travel_cities(province_id);`);
-    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_travel_city_routes_status ON travel_city_routes(approval_status, is_active);`);
-    await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_travel_bookings_booking ON travel_bookings(booking_id);`);
-  } catch {}
-
-  // Backfill legacy records safely without destroying history
-  try {
-    await dbAdapter.exec(`
-      UPDATE bookings
-      SET payment_provider = 'manual_qris'
-      WHERE (payment_provider IS NULL OR payment_provider = 'artopay')
-        AND payment_link_id IS NULL
-        AND (proof_image_url IS NOT NULL OR COALESCE(unique_code, 0) > 0 OR admin_confirmed_at IS NOT NULL);
-
-      UPDATE bookings
-      SET payment_expires_at = expires_at
-      WHERE payment_expires_at IS NULL AND expires_at IS NOT NULL;
-
-      UPDATE bookings
-      SET payment_paid_at = paid_at
-      WHERE payment_paid_at IS NULL AND paid_at IS NOT NULL;
-
-      UPDATE bookings
-      SET payment_reference = booking_number
-      WHERE payment_reference IS NULL;
-    `);
-  } catch {}
-
-  try {
-    await dbAdapter.exec(`
-      UPDATE vehicles
-      SET driver_name = (SELECT name FROM drivers WHERE drivers.id = vehicles.dedicated_driver_id)
-      WHERE (driver_name IS NULL OR driver_name = '') AND dedicated_driver_id IS NOT NULL;
-      UPDATE vehicles
-      SET driver_phone = (SELECT phone FROM drivers WHERE drivers.id = vehicles.dedicated_driver_id)
-      WHERE (driver_phone IS NULL OR driver_phone = '') AND dedicated_driver_id IS NOT NULL;
-    `);
-  } catch {}
-
-  await seedInitialData();
+  await addColumnIfMissing('travel_bookings', 'return_date', 'TEXT');
+  await addColumnIfMissing('travel_bookings', 'return_time', 'TEXT');
+  await addColumnIfMissing('travel_cities', 'rate_per_km', 'INTEGER NOT NULL DEFAULT 0');
+  await addColumnIfMissing('travel_cities', 'trip_type', "TEXT NOT NULL DEFAULT 'both'");
 }
 
-async function seedInitialData() {
-  // 1. Default System Settings
+async function runMigrationV2Indexes(): Promise<void> {
+  await ensureUniqueVehicleRentalIndexZeroGap();
+
+  await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_payment_ref ON bookings(payment_reference);`);
+  await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_payment_link ON bookings(payment_link_id);`);
+  await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_provider_tx ON bookings(provider_transaction_id);`);
+  await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_bookings_service_type ON bookings(service_type);`);
+  await dbAdapter.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_invoice_number ON bookings(invoice_number) WHERE invoice_number IS NOT NULL;`
+  );
+  await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_callbacks_ref ON payment_callbacks(reference_code);`);
+  await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_callbacks_tx ON payment_callbacks(provider_transaction_id);`);
+  await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_travel_cities_province ON travel_cities(province_id);`);
+  await dbAdapter.exec(
+    `CREATE INDEX IF NOT EXISTS idx_travel_city_routes_status ON travel_city_routes(approval_status, is_active);`
+  );
+  await dbAdapter.exec(`CREATE INDEX IF NOT EXISTS idx_travel_bookings_booking ON travel_bookings(booking_id);`);
+}
+
+/**
+ * Strictly NULL-filling, non-destructive one-time backfill for legacy schemas.
+ * NEVER overwrites existing payment_provider, vehicle models, cities, pricing, or assigned_vehicle_id.
+ */
+async function runMigrationV3NonDestructiveNullBackfill(): Promise<void> {
+  await dbAdapter.run(
+    `UPDATE bookings
+     SET payment_expires_at = expires_at
+     WHERE payment_expires_at IS NULL AND expires_at IS NOT NULL`
+  );
+  await dbAdapter.run(
+    `UPDATE bookings
+     SET payment_paid_at = paid_at
+     WHERE payment_paid_at IS NULL AND paid_at IS NOT NULL`
+  );
+  await dbAdapter.run(
+    `UPDATE bookings
+     SET payment_reference = booking_number
+     WHERE payment_reference IS NULL`
+  );
+  await dbAdapter.run(
+    `UPDATE vehicles
+     SET driver_name = (SELECT name FROM drivers WHERE drivers.id = vehicles.dedicated_driver_id)
+     WHERE (driver_name IS NULL OR driver_name = '') AND dedicated_driver_id IS NOT NULL`
+  );
+  await dbAdapter.run(
+    `UPDATE vehicles
+     SET driver_phone = (SELECT phone FROM drivers WHERE drivers.id = vehicles.dedicated_driver_id)
+     WHERE (driver_phone IS NULL OR driver_phone = '') AND dedicated_driver_id IS NOT NULL`
+  );
+}
+
+/**
+ * One-time initial bootstrap seed (Migration V4).
+ * - Only populates tables that are completely empty at first bootstrap.
+ * - Uses INSERT OR IGNORE exclusively; NEVER runs UPDATE or DELETE.
+ * - Never deletes VinFast VF 5 vehicles/pricing, never rewrites Malang -> Sidoarjo,
+ *   never clears bookings.assigned_vehicle_id, and never overwrites system_settings.payment_gateway.
+ * - Recorded in schema_migrations so subsequent startups/cold-starts NEVER re-run seeding.
+ */
+async function seedInitialDataOnce(): Promise<void> {
+  // 1. Default System Settings (INSERT OR IGNORE only when table is empty; never overwrite existing keys)
   const settingsRow = await dbAdapter.get<{ count: number }>('SELECT count(*) as count FROM system_settings');
   if ((settingsRow?.count || 0) === 0) {
     const defaults: Array<[string, string]> = [
@@ -669,15 +1063,9 @@ async function seedInitialData() {
     for (const [k, v] of defaults) {
       await dbAdapter.run('INSERT OR IGNORE INTO system_settings (key, value) VALUES (?, ?)', [k, v]);
     }
-  } else {
-    await dbAdapter.run(
-      `INSERT INTO system_settings (key, value, updated_at)
-       VALUES ('payment_gateway', 'artopay', CURRENT_TIMESTAMP)
-       ON CONFLICT(key) DO UPDATE SET value = 'artopay', updated_at = CURRENT_TIMESTAMP`
-    );
   }
 
-  // 2. Seed Drivers
+  // 2. Seed Drivers (only if empty)
   const driversRow = await dbAdapter.get<{ count: number }>('SELECT count(*) as count FROM drivers');
   if ((driversRow?.count || 0) === 0) {
     const drivers = [
@@ -695,7 +1083,7 @@ async function seedInitialData() {
     }
   }
 
-  // 3. Seed Vehicles
+  // 3. Seed Vehicles (only if empty; NEVER delete or alter existing fleet!)
   const fleetRow = await dbAdapter.get<{ count: number }>('SELECT count(*) as count FROM vehicles');
   if ((fleetRow?.count || 0) === 0) {
     await dbAdapter.run(
@@ -708,13 +1096,9 @@ async function seedInitialData() {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`,
       ['VEH-005', 'SJT-VFE34-02', 'VinFast VF e34', 'L 1855 EV', 'Surabaya', 'Joko Prasetyo', '081234567805', 'DRV-005', 'Armada Surabaya']
     );
-  } else {
-    await dbAdapter.run(`UPDATE bookings SET assigned_vehicle_id = NULL WHERE assigned_vehicle_id IN (SELECT id FROM vehicles WHERE model = 'VinFast VF 5')`);
-    await dbAdapter.run(`DELETE FROM vehicles WHERE model = 'VinFast VF 5'`);
-    await dbAdapter.run(`UPDATE vehicles SET city = 'Sidoarjo' WHERE city = 'Malang'`);
   }
 
-  // 4. Seed Pricing
+  // 4. Seed Pricing (only if empty; NEVER delete existing pricing!)
   const pricingRow = await dbAdapter.get<{ count: number }>('SELECT count(*) as count FROM rental_pricing');
   if ((pricingRow?.count || 0) === 0) {
     const cities = ['Surabaya', 'Sidoarjo', 'Malang'];
@@ -733,11 +1117,9 @@ async function seedInitialData() {
         );
       }
     }
-  } else {
-    await dbAdapter.run(`DELETE FROM rental_pricing WHERE vehicle_model = 'VinFast VF 5'`);
   }
 
-  // 5. Seed 24 Customer Reviews
+  // 5. Seed Initial Customer Reviews (only if empty)
   const reviewsRow = await dbAdapter.get<{ count: number }>('SELECT count(*) as count FROM reviews');
   if ((reviewsRow?.count || 0) === 0) {
     const initialReviews = [
@@ -778,7 +1160,7 @@ async function seedInitialData() {
     }
   }
 
-  // 6. Seed Travel Service Settings (Singleton — Admin-configurable, zero simulated production prices)
+  // 6. Seed Travel Service Settings (only if empty)
   const travelSettingsRow = await dbAdapter.get<{ count: number }>(
     `SELECT count(*) as count FROM travel_settings`
   );
@@ -796,7 +1178,7 @@ async function seedInitialData() {
     );
   }
 
-  // 7. Seed Initial Travel Provinces ONLY (Jawa Timur & Jawa Tengah — cities/districts managed by Admin with real verified coordinates & fares)
+  // 7. Seed Initial Travel Provinces (only if empty)
   const travelProvincesRow = await dbAdapter.get<{ count: number }>(
     `SELECT count(*) as count FROM travel_provinces`
   );
@@ -813,7 +1195,7 @@ async function seedInitialData() {
     }
   }
 
-  // 8. Seed Initial Travel Departure Schedules (Admin-editable)
+  // 8. Seed Initial Travel Departure Schedules (only if empty)
   const travelSchedulesRow = await dbAdapter.get<{ count: number }>(
     `SELECT count(*) as count FROM travel_schedules`
   );
@@ -832,5 +1214,132 @@ async function seedInitialData() {
         [id, depTime, label, sortOrder]
       );
     }
+  }
+
+  // 9. Seed Default Assistant FAQs (only if empty)
+  const faqCountRow = await dbAdapter.get<{ count: number }>(
+    `SELECT count(*) as count FROM assistant_faqs`
+  );
+  if ((faqCountRow?.count || 0) === 0) {
+    const initialFaqs: Array<[string, string, string, string, string, number]> = [
+      [
+        'FAQ-PAYMENT-ARTOPAY',
+        'Bagaimana cara pembayaran di Surabaya EV Rent?',
+        'bayar, pembayaran, artopay, qris, transfer, virtual account, va, metode pembayaran, lunas, invoice',
+        'Seluruh pembayaran Rental Mobil dan Travel diproses secara resmi dan otomatis melalui Payment Link ArtoPay (mendukung QRIS, Virtual Account Bank, dan e-Wallet). Setelah pembayaran terverifikasi otomatis oleh sistem, status booking langsung berubah menjadi Lunas dan Invoice PDF resmi siap diunduh.',
+        'pembayaran',
+        1,
+      ],
+      [
+        'FAQ-HOW-TO-BOOK',
+        'Bagaimana cara booking Rental Mobil atau Travel?',
+        'cara booking, cara pesan, cara sewa, langkah pemesanan, pesan online, order',
+        'Cara pemesanan sangat mudah:\n1. Pilih layanan Rental Mobil atau Travel di website.\n2. Tentukan kota/rute tujuan, tanggal, jam keberangkatan, serta paket atau jumlah penumpang.\n3. Lengkapi nama dan nomor WhatsApp aktif Anda.\n4. Lanjutkan pembayaran melalui ArtoPay Payment Link dan terima nomor booking beserta Invoice PDF otomatis.',
+        'pemesanan',
+        2,
+      ],
+      [
+        'FAQ-COMPANY-INFO',
+        'Tentang Surabaya EV Rent dan lokasi keberangkatan',
+        'tentang, perusahaan, sawah jaya trans, smart journey, lokasi, alamat, bungurasih, warkop bjs, kantor, kontak',
+        'Surabaya EV Rent (PT Sawah Jaya Trans · Powered by Smart Journey) adalah layanan resmi Rental Mobil Listrik VinFast di Surabaya & Sidoarjo serta layanan Travel dari Surabaya menuju berbagai kota di Jawa Timur dan Jawa Tengah.\n\nTitik keberangkatan resmi Travel: Surabaya – Terminal Bungurasih (Bungur Ase), WARKOP BJS.\nCustomer Service Ana: 0852-1234-7289.',
+        'umum',
+        3,
+      ],
+      [
+        'FAQ-INVOICE-TRACKER',
+        'Bagaimana cara cek status booking dan unduh Invoice PDF?',
+        'cek booking, lacak pesanan, status booking, invoice, struk, kwitansi, pdf, bukti bayar',
+        'Anda dapat mengecek status pemesanan kapan saja melalui menu "Cek Booking" di bagian atas website atau navigasi bawah HP dengan memasukkan nomor booking Anda. Jika pembayaran sudah terverifikasi lunas, tombol unduh Invoice PDF resmi tersedia langsung di halaman status booking.',
+        'pembayaran',
+        4,
+      ],
+    ];
+
+    for (const [id, question, keywords, answer, category, sortOrder] of initialFaqs) {
+      await dbAdapter.run(
+        `INSERT OR IGNORE INTO assistant_faqs (id, question, keywords, answer, category, is_active, sort_order)
+         VALUES (?, ?, ?, ?, ?, 1, ?)`,
+        [id, question, keywords, answer, category, sortOrder]
+      );
+    }
+  }
+}
+
+interface SchemaMigration {
+  version: number;
+  name: string;
+  run: () => Promise<void>;
+}
+
+const SCHEMA_MIGRATIONS: SchemaMigration[] = [
+  {
+    version: 1,
+    name: 'v1_base_tables_and_additive_columns',
+    run: runMigrationV1BaseSchema,
+  },
+  {
+    version: 2,
+    name: 'v2_indexes_and_zero_gap_unique_rental_constraint',
+    run: runMigrationV2Indexes,
+  },
+  {
+    version: 3,
+    name: 'v3_non_destructive_null_backfill',
+    run: runMigrationV3NonDestructiveNullBackfill,
+  },
+  {
+    version: 4,
+    name: 'v4_one_time_initial_bootstrap_seed',
+    run: seedInitialDataOnce,
+  },
+];
+
+export async function initDatabase(): Promise<void> {
+  // Enforce fail-closed policy before opening or touching any DB connection
+  assertDatabaseConfigurationAllowed();
+
+  // Enable foreign keys safely on remote Turso/libSQL when supported
+  const remote = getLibSqlClient();
+  if (remote) {
+    try {
+      await dbAdapter.exec('PRAGMA foreign_keys = ON;');
+    } catch {
+      // Remote libSQL may enforce FK at server level
+    }
+  }
+
+  // Create version tracking table (idempotent)
+  await dbAdapter.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  const appliedRows = await dbAdapter.all<{ version: number }>(
+    `SELECT version FROM schema_migrations ORDER BY version ASC`
+  );
+  const appliedVersions = new Set(appliedRows.map((r) => Number(r.version)));
+  observedSchemaVersion = appliedRows.length
+    ? Math.max(...appliedRows.map((r) => Number(r.version)))
+    : 0;
+
+  // Fast path on warm/subsequent cold-starts: if all migrations are already applied, skip all DDL/DML!
+  if (observedSchemaVersion >= CURRENT_SCHEMA_VERSION) {
+    return;
+  }
+
+  for (const migration of SCHEMA_MIGRATIONS) {
+    if (appliedVersions.has(migration.version)) {
+      continue;
+    }
+    await migration.run();
+    await dbAdapter.run(
+      `INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, CURRENT_TIMESTAMP)`,
+      [migration.version, migration.name]
+    );
+    observedSchemaVersion = Math.max(observedSchemaVersion, migration.version);
   }
 }

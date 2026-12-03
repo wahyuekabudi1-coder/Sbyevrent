@@ -1,12 +1,10 @@
+import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import dotenv from 'dotenv';
 import { apiRouter } from './server/routes.ts';
-import { ensureDatabaseReady, getDatabaseMode } from './server/db.ts';
-
-dotenv.config();
+import { checkpointDatabase, ensureDatabaseReady, getDatabaseMode } from './server/db.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -87,9 +85,12 @@ app.get('/sitemap.xml', (req, res) => {
   res.type('application/xml').send(xml);
 });
 
-// API Routes
+// API Routes (strictly no-store so admin mutations & customer route lists are always live from DB)
 app.use('/api', (_req, res, next) => {
   res.setHeader('X-SJT-API-Handler', 'local-express');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   next();
 });
 app.use('/api', apiRouter);
@@ -169,9 +170,16 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[SURABAYA EV RENT] Server running on http://0.0.0.0:${PORT} (DB: ${getDatabaseMode()})`);
   });
+
+  const handleShutdown = () => {
+    checkpointDatabase();
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGTERM', handleShutdown);
+  process.on('SIGINT', handleShutdown);
 }
 
 startServer();

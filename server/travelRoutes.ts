@@ -1,6 +1,12 @@
 import express, { Request, Response, RequestHandler } from 'express';
 import crypto from 'crypto';
-import { dbAdapter, dbTransaction } from './db.ts';
+import {
+  dbAdapter,
+  dbTransaction,
+  getDatabaseMode,
+  isPersistentDatabase,
+  requirePersistentStorage,
+} from './db.ts';
 import {
   TRAVEL_FIXED_ORIGIN,
   TravelRoutingUnavailableError,
@@ -8,6 +14,86 @@ import {
   calculateTravelRoadRoute,
   isValidCoordinate,
 } from './travelRouting.ts';
+
+function normalizeCityTripType(raw: unknown): 'one_way' | 'round_trip' | 'both' {
+  if (raw === 'one_way' || raw === 'round_trip' || raw === 'both') return raw;
+  return 'both';
+}
+
+interface ValidatedCalculatedRoute {
+  outboundDistanceKm: number;
+  outboundDurationMin: number;
+  outboundGeometry: Array<[number, number]>;
+  returnDistanceKm: number;
+  returnDurationMin: number;
+  returnGeometry: Array<[number, number]>;
+  roundTripDistanceKm: number;
+  roundTripDurationMin: number;
+  routingProvider: string;
+  calculatedAt: string;
+}
+
+function validateCalculatedRoutePayload(raw: any): ValidatedCalculatedRoute | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const outDist = Number(raw.outboundDistanceKm);
+  const outDur = Math.round(Number(raw.outboundDurationMin));
+  const retDist = Number(raw.returnDistanceKm);
+  const retDur = Math.round(Number(raw.returnDurationMin));
+  if (
+    !Number.isFinite(outDist) ||
+    outDist <= 0 ||
+    outDist > 5000 ||
+    !Number.isFinite(outDur) ||
+    outDur <= 0 ||
+    outDur > 10000 ||
+    !Number.isFinite(retDist) ||
+    retDist <= 0 ||
+    retDist > 5000 ||
+    !Number.isFinite(retDur) ||
+    retDur <= 0 ||
+    retDur > 10000
+  ) {
+    return null;
+  }
+
+  const sanitizeGeom = (arr: unknown): Array<[number, number]> => {
+    if (!Array.isArray(arr) || arr.length < 2 || arr.length > 5000) return [];
+    const pts: Array<[number, number]> = [];
+    for (const pt of arr) {
+      if (!Array.isArray(pt) || pt.length < 2) return [];
+      const lat = Number(pt[0]);
+      const lng = Number(pt[1]);
+      if (!isValidCoordinate(lat, lng)) return [];
+      pts.push([Math.round(lat * 1_000_000) / 1_000_000, Math.round(lng * 1_000_000) / 1_000_000]);
+    }
+    return pts;
+  };
+
+  const outGeom = sanitizeGeom(raw.outboundGeometry);
+  const retGeom = sanitizeGeom(raw.returnGeometry);
+  if (outGeom.length < 2 || retGeom.length < 2) return null;
+
+  const roundedOutDist = Math.round(outDist * 10) / 10;
+  const roundedRetDist = Math.round(retDist * 10) / 10;
+  const roundTripDist = Math.round((roundedOutDist + roundedRetDist) * 10) / 10;
+  const roundTripDur = outDur + retDur;
+
+  return {
+    outboundDistanceKm: roundedOutDist,
+    outboundDurationMin: outDur,
+    outboundGeometry: outGeom,
+    returnDistanceKm: roundedRetDist,
+    returnDurationMin: retDur,
+    returnGeometry: retGeom,
+    roundTripDistanceKm: roundTripDist,
+    roundTripDurationMin: roundTripDur,
+    routingProvider: String(raw.routingProvider || 'osrm-driving').slice(0, 60),
+    calculatedAt:
+      typeof raw.calculatedAt === 'string' && raw.calculatedAt.trim()
+        ? raw.calculatedAt.trim().slice(0, 64)
+        : new Date().toISOString(),
+  };
+}
 
 interface TravelRouterDeps {
   checkAdminAuth: RequestHandler;
@@ -182,6 +268,42 @@ async function calculateAndSaveCityRoute(cityId: string): Promise<{
   return {
     route: buildCityRouteObject(savedRow),
     calculated,
+  };
+}
+
+async function loadPersistedAdminCity(cityId: string) {
+  const c = await dbAdapter.get<any>(
+    `SELECT c.*,
+            p.name as province_name, p.is_active as province_is_active,
+            r.id as route_id, r.origin_name, r.origin_address, r.origin_lat, r.origin_lng,
+            r.outbound_distance_km, r.outbound_duration_min, r.outbound_geometry,
+            r.return_distance_km, r.return_duration_min, r.return_geometry,
+            r.round_trip_distance_km, r.round_trip_duration_min,
+            r.routing_provider, r.calculated_at, r.approval_status, r.approved_at, r.approved_by,
+            r.is_active as route_is_active, r.updated_at as route_updated_at
+     FROM travel_cities c
+     INNER JOIN travel_provinces p ON c.province_id = p.id
+     LEFT JOIN travel_city_routes r ON r.city_id = c.id
+     WHERE c.id = ?`,
+    [cityId]
+  );
+  if (!c) return null;
+  return {
+    id: c.id,
+    provinceId: c.province_id,
+    provinceName: c.province_name,
+    provinceIsActive: Number(c.province_is_active) === 1,
+    name: c.name,
+    officeType: c.office_type,
+    officeName: c.office_name,
+    officeAddress: c.office_address,
+    officeLat: Number(c.office_lat),
+    officeLng: Number(c.office_lng),
+    baseFare: Number(c.base_fare || 0),
+    ratePerKm: Number(c.rate_per_km || 0),
+    tripType: normalizeCityTripType(c.trip_type),
+    isActive: Number(c.is_active) === 1,
+    route: buildCityRouteObject(c),
   };
 }
 
@@ -677,7 +799,7 @@ export function createTravelRouter(deps: TravelRouterDeps) {
   });
 
   // Buat Booking Travel (Server-Authoritative Fare & Separate service_type='travel' + travel_bookings)
-  router.post('/bookings/travel', bookingLimiter, async (req: Request, res: Response) => {
+  router.post('/bookings/travel', bookingLimiter, requirePersistentStorage, async (req: Request, res: Response) => {
     try {
       const { customerName, customerPhone, customerEmail, notes } = req.body || {};
 
@@ -927,6 +1049,10 @@ export function createTravelRouter(deps: TravelRouterDeps) {
       res.json({
         success: true,
         data: {
+          database: {
+            mode: getDatabaseMode(),
+            persistent: isPersistentDatabase(),
+          },
           origin: TRAVEL_FIXED_ORIGIN,
           settings,
           schedules: schedules.map((s) => ({
@@ -956,6 +1082,8 @@ export function createTravelRouter(deps: TravelRouterDeps) {
             officeLat: Number(c.office_lat),
             officeLng: Number(c.office_lng),
             baseFare: Number(c.base_fare || 0),
+            ratePerKm: Number(c.rate_per_km || 0),
+            tripType: normalizeCityTripType(c.trip_type),
             isActive: Number(c.is_active) === 1,
             route: buildCityRouteObject(c),
           })),
@@ -1115,7 +1243,12 @@ export function createTravelRouter(deps: TravelRouterDeps) {
   );
 
   // A. Pengaturan Layanan Travel
-  router.put('/admin/travel/settings', adminLimiter, checkAdminAuth, async (req: Request, res: Response) => {
+  router.put(
+    '/admin/travel/settings',
+    adminLimiter,
+    checkAdminAuth,
+    requirePersistentStorage,
+    async (req: Request, res: Response) => {
     const {
       isActive,
       serviceName,
@@ -1200,6 +1333,7 @@ export function createTravelRouter(deps: TravelRouterDeps) {
     '/admin/travel/settings/min-passengers',
     adminLimiter,
     checkAdminAuth,
+    requirePersistentStorage,
     async (req: Request, res: Response) => {
       const rawMin = req.body?.minPassengers;
       const parsedMin = typeof rawMin === 'number' ? rawMin : Number(String(rawMin ?? '').trim());
@@ -1337,6 +1471,7 @@ export function createTravelRouter(deps: TravelRouterDeps) {
     '/admin/travel/internal-taxi-calculator/settings',
     adminLimiter,
     checkAdminAuth,
+    requirePersistentStorage,
     async (req: Request, res: Response) => {
       const rawRate = Number(req.body?.taxiRatePerKm);
       const rawPassengers =
@@ -1566,7 +1701,12 @@ export function createTravelRouter(deps: TravelRouterDeps) {
   );
 
   // Jadwal Keberangkatan Travel CRUD
-  router.post('/admin/travel/schedules', adminLimiter, checkAdminAuth, async (req: Request, res: Response) => {
+  router.post(
+    '/admin/travel/schedules',
+    adminLimiter,
+    checkAdminAuth,
+    requirePersistentStorage,
+    async (req: Request, res: Response) => {
     const departureTime = String(req.body?.departureTime || '').trim();
     const label = String(req.body?.label || '').trim() || `Keberangkatan (${departureTime} WIB)`;
     const sortOrder = Number(req.body?.sortOrder || 0);
@@ -1592,7 +1732,12 @@ export function createTravelRouter(deps: TravelRouterDeps) {
     }
   });
 
-  router.put('/admin/travel/schedules/:id', adminLimiter, checkAdminAuth, async (req: Request, res: Response) => {
+  router.put(
+    '/admin/travel/schedules/:id',
+    adminLimiter,
+    checkAdminAuth,
+    requirePersistentStorage,
+    async (req: Request, res: Response) => {
     const { id } = req.params;
     const departureTime = String(req.body?.departureTime || '').trim();
     const label = String(req.body?.label || '').trim();
@@ -1613,7 +1758,12 @@ export function createTravelRouter(deps: TravelRouterDeps) {
     }
   });
 
-  router.delete('/admin/travel/schedules/:id', adminLimiter, checkAdminAuth, async (req: Request, res: Response) => {
+  router.delete(
+    '/admin/travel/schedules/:id',
+    adminLimiter,
+    checkAdminAuth,
+    requirePersistentStorage,
+    async (req: Request, res: Response) => {
     const { id } = req.params;
     try {
       await dbAdapter.run(`DELETE FROM travel_schedules WHERE id = ?`, [id]);
@@ -1624,7 +1774,12 @@ export function createTravelRouter(deps: TravelRouterDeps) {
   });
 
   // B. Manajemen Provinsi CRUD
-  router.post('/admin/travel/provinces', adminLimiter, checkAdminAuth, async (req: Request, res: Response) => {
+  router.post(
+    '/admin/travel/provinces',
+    adminLimiter,
+    checkAdminAuth,
+    requirePersistentStorage,
+    async (req: Request, res: Response) => {
     const name = String(req.body?.name || '').trim();
     const code =
       String(req.body?.code || '').trim().toUpperCase() ||
@@ -1641,7 +1796,15 @@ export function createTravelRouter(deps: TravelRouterDeps) {
         `INSERT INTO travel_provinces (id, name, code, is_active, updated_at) VALUES (?, ?, ?, ?, ?)`,
         [id, name, code, isActive, new Date().toISOString()]
       );
-      res.status(201).json({ success: true, message: 'Provinsi berhasil ditambahkan.', data: { id, name, code } });
+      const savedProv = await dbAdapter.get<any>(`SELECT id, name, code, is_active FROM travel_provinces WHERE id = ?`, [id]);
+      if (!savedProv) {
+        return res.status(500).json({ success: false, message: 'Provinsi gagal terverifikasi di database.' });
+      }
+      res.status(201).json({
+        success: true,
+        message: 'Provinsi berhasil disimpan permanen ke database.',
+        data: { id: savedProv.id, name: savedProv.name, code: savedProv.code, isActive: Number(savedProv.is_active) === 1 },
+      });
     } catch (error: any) {
       res.status(400).json({
         success: false,
@@ -1652,7 +1815,12 @@ export function createTravelRouter(deps: TravelRouterDeps) {
     }
   });
 
-  router.put('/admin/travel/provinces/:id', adminLimiter, checkAdminAuth, async (req: Request, res: Response) => {
+  router.put(
+    '/admin/travel/provinces/:id',
+    adminLimiter,
+    checkAdminAuth,
+    requirePersistentStorage,
+    async (req: Request, res: Response) => {
     const { id } = req.params;
     const name = String(req.body?.name || '').trim();
     const code = String(req.body?.code || '').trim().toUpperCase();
@@ -1663,17 +1831,25 @@ export function createTravelRouter(deps: TravelRouterDeps) {
     }
 
     try {
-      await dbAdapter.run(
+      const result = await dbAdapter.run(
         `UPDATE travel_provinces SET name = ?, code = COALESCE(NULLIF(?, ''), code), is_active = ?, updated_at = ? WHERE id = ?`,
         [name, code, isActive, new Date().toISOString(), id]
       );
-      res.json({ success: true, message: 'Data provinsi berhasil diperbarui.' });
+      if (result.changes === 0) {
+        return res.status(404).json({ success: false, message: 'Provinsi tidak ditemukan di database.' });
+      }
+      res.json({ success: true, message: 'Data provinsi berhasil diperbarui di database.' });
     } catch (error: any) {
       res.status(400).json({ success: false, message: error.message });
     }
   });
 
-  router.delete('/admin/travel/provinces/:id', adminLimiter, checkAdminAuth, async (req: Request, res: Response) => {
+  router.delete(
+    '/admin/travel/provinces/:id',
+    adminLimiter,
+    checkAdminAuth,
+    requirePersistentStorage,
+    async (req: Request, res: Response) => {
     const { id } = req.params;
     try {
       const childCity = await dbAdapter.get<{ c: number }>(
@@ -1703,22 +1879,42 @@ export function createTravelRouter(deps: TravelRouterDeps) {
       }
 
       await dbAdapter.run(`DELETE FROM travel_provinces WHERE id = ?`, [id]);
-      res.json({ success: true, message: 'Provinsi berhasil dihapus.' });
+      res.json({ success: true, message: 'Provinsi berhasil dihapus dari database.' });
     } catch (error: any) {
       res.status(400).json({ success: false, message: error.message });
     }
   });
 
-  // C. Manajemen Kota / Kabupaten CRUD + Automatic OSRM Road Route Calculation & Approval
-  router.post('/admin/travel/cities', adminLimiter, checkAdminAuth, async (req: Request, res: Response) => {
-    const { provinceId, name, officeType, officeName, officeAddress, officeLat, officeLng, baseFare, isActive } =
-      req.body || {};
+  // C. Manajemen Kota / Kabupaten CRUD + Atomic OSRM Road Route Persistence & Read-Back Verification
+  router.post(
+    '/admin/travel/cities',
+    adminLimiter,
+    checkAdminAuth,
+    requirePersistentStorage,
+    async (req: Request, res: Response) => {
+    const {
+      provinceId,
+      name,
+      officeType,
+      officeName,
+      officeAddress,
+      officeLat,
+      officeLng,
+      baseFare,
+      ratePerKm,
+      tripType,
+      isActive,
+      calculatedRoute,
+    } = req.body || {};
 
     const cleanName = String(name || '').trim();
     const cleanOfficeType = String(officeType || 'Lokasi Tujuan Travel').trim();
     const lat = Number(officeLat);
     const lng = Number(officeLng);
     const cleanBaseFare = Math.max(0, Math.round(Number(baseFare) || 0));
+    const cleanRatePerKm = Math.max(0, Math.round(Number(ratePerKm) || 0));
+    const cleanTripType = normalizeCityTripType(tripType);
+    const precomputedRoute = validateCalculatedRoutePayload(calculatedRoute);
 
     if (!provinceId || !cleanName) {
       return res.status(400).json({
@@ -1748,63 +1944,130 @@ export function createTravelRouter(deps: TravelRouterDeps) {
 
       const id = `TRV-CTY-${Date.now().toString().slice(-6)}-${crypto.randomInt(10, 99)}`;
       const nowIso = new Date().toISOString();
-      await dbAdapter.run(
-        `INSERT INTO travel_cities (
-          id, province_id, name, office_type, office_name, office_address,
-          office_lat, office_lng, base_fare, is_active, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          id,
-          provinceId,
-          cleanName,
-          cleanOfficeType,
-          cleanOfficeName,
-          cleanOfficeAddress,
-          roundedLat,
-          roundedLng,
-          cleanBaseFare,
-          isActive !== undefined ? (isActive ? 1 : 0) : 1,
-          nowIso,
-          nowIso,
-        ]
-      );
 
-      // Automatically compute real OSRM outbound & return routes (remains pending until Admin approves)
-      let routeResult: ReturnType<typeof buildCityRouteObject> = null;
+      await dbTransaction(async (tx) => {
+        await tx.run(
+          `INSERT INTO travel_cities (
+            id, province_id, name, office_type, office_name, office_address,
+            office_lat, office_lng, base_fare, rate_per_km, trip_type, is_active, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            provinceId,
+            cleanName,
+            cleanOfficeType,
+            cleanOfficeName,
+            cleanOfficeAddress,
+            roundedLat,
+            roundedLng,
+            cleanBaseFare,
+            cleanRatePerKm,
+            cleanTripType,
+            isActive !== undefined ? (isActive ? 1 : 0) : 1,
+            nowIso,
+            nowIso,
+          ]
+        );
+
+        if (precomputedRoute) {
+          const routeId = `TRV-CRT-${Date.now().toString().slice(-6)}-${crypto.randomInt(10, 99)}`;
+          await tx.run(
+            `INSERT INTO travel_city_routes (
+              id, city_id, origin_name, origin_address, origin_lat, origin_lng,
+              outbound_distance_km, outbound_duration_min, outbound_geometry,
+              return_distance_km, return_duration_min, return_geometry,
+              round_trip_distance_km, round_trip_duration_min,
+              routing_provider, calculated_at, approval_status, approved_at, approved_by, is_active, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, 0, ?)`,
+            [
+              routeId,
+              id,
+              TRAVEL_FIXED_ORIGIN.name,
+              TRAVEL_FIXED_ORIGIN.address,
+              TRAVEL_FIXED_ORIGIN.lat,
+              TRAVEL_FIXED_ORIGIN.lng,
+              precomputedRoute.outboundDistanceKm,
+              precomputedRoute.outboundDurationMin,
+              JSON.stringify(precomputedRoute.outboundGeometry),
+              precomputedRoute.returnDistanceKm,
+              precomputedRoute.returnDurationMin,
+              JSON.stringify(precomputedRoute.returnGeometry),
+              precomputedRoute.roundTripDistanceKm,
+              precomputedRoute.roundTripDurationMin,
+              precomputedRoute.routingProvider,
+              precomputedRoute.calculatedAt,
+              nowIso,
+            ]
+          );
+        }
+      });
+
+      // If no precomputed OSRM route was provided, calculate & save via server-side OSRM now
       let routingWarning: string | null = null;
-      try {
-        const calc = await calculateAndSaveCityRoute(id);
-        routeResult = calc.route;
-      } catch (routeErr: any) {
-        routingWarning =
-          routeErr instanceof TravelRoutingUnavailableError
-            ? routeErr.message
-            : 'Perhitungan rute belum tersedia. Silakan tekan Hitung Ulang Rute.';
+      if (!precomputedRoute) {
+        try {
+          await calculateAndSaveCityRoute(id);
+        } catch (routeErr: any) {
+          routingWarning =
+            routeErr instanceof TravelRoutingUnavailableError
+              ? routeErr.message
+              : 'Perhitungan rute belum tersedia. Silakan tekan Hitung Ulang Rute.';
+        }
+      }
+
+      // Mandatory DB read-back verification before confirming success
+      const persistedCity = await loadPersistedAdminCity(id);
+      if (!persistedCity) {
+        return res.status(500).json({
+          success: false,
+          code: 'PERSISTENCE_VERIFICATION_FAILED',
+          message: 'Rute gagal diverifikasi pada database server setelah penyimpanan.',
+        });
       }
 
       res.status(201).json({
         success: true,
         message: routingWarning
-          ? `Kota/Kabupaten disimpan, namun ${routingWarning}`
-          : 'Kota/Kabupaten berhasil ditambahkan dan rute jalan telah dihitung otomatis. Tinjau peta lalu klik "Setujui dan Aktifkan Rute" agar tampil ke pelanggan.',
+          ? `Kota/Kabupaten tersimpan di database, namun ${routingWarning}`
+          : 'Rute berhasil disimpan permanen ke database. Tinjau peta lalu klik "Setujui Rute" agar tampil ke pelanggan.',
         routingWarning,
-        data: { id, route: routeResult },
+        data: persistedCity,
       });
     } catch (error: any) {
-      res.status(400).json({ success: false, message: error.message });
+      res.status(400).json({ success: false, message: error.message || 'Gagal menyimpan rute Travel ke database.' });
     }
   });
 
-  router.put('/admin/travel/cities/:id', adminLimiter, checkAdminAuth, async (req: Request, res: Response) => {
+  router.put(
+    '/admin/travel/cities/:id',
+    adminLimiter,
+    checkAdminAuth,
+    requirePersistentStorage,
+    async (req: Request, res: Response) => {
     const { id } = req.params;
-    const { provinceId, name, officeType, officeName, officeAddress, officeLat, officeLng, baseFare, isActive } =
-      req.body || {};
+    const {
+      provinceId,
+      name,
+      officeType,
+      officeName,
+      officeAddress,
+      officeLat,
+      officeLng,
+      baseFare,
+      ratePerKm,
+      tripType,
+      isActive,
+      calculatedRoute,
+    } = req.body || {};
 
     const cleanName = String(name || '').trim();
     const cleanOfficeType = String(officeType || 'Lokasi Tujuan Travel').trim();
     const lat = Number(officeLat);
     const lng = Number(officeLng);
     const cleanBaseFare = Math.max(0, Math.round(Number(baseFare) || 0));
+    const cleanRatePerKm = Math.max(0, Math.round(Number(ratePerKm) || 0));
+    const cleanTripType = normalizeCityTripType(tripType);
+    const precomputedRoute = validateCalculatedRoutePayload(calculatedRoute);
 
     if (!provinceId || !cleanName) {
       return res.status(400).json({ success: false, message: 'Provinsi dan nama Kota/Kabupaten wajib diisi.' });
@@ -1830,12 +2093,17 @@ export function createTravelRouter(deps: TravelRouterDeps) {
         Math.abs(Number(existing.office_lat) - roundedLat) > 0.00001 ||
         Math.abs(Number(existing.office_lng) - roundedLng) > 0.00001;
 
+      const existingRoute = await dbAdapter.get<{ id: string }>(
+        `SELECT id FROM travel_city_routes WHERE city_id = ?`,
+        [id]
+      );
+
       const nowIso = new Date().toISOString();
       await dbTransaction(async (tx) => {
         await tx.run(
           `UPDATE travel_cities
            SET province_id = ?, name = ?, office_type = ?, office_name = ?, office_address = ?,
-               office_lat = ?, office_lng = ?, base_fare = ?, is_active = ?, updated_at = ?
+               office_lat = ?, office_lng = ?, base_fare = ?, rate_per_km = ?, trip_type = ?, is_active = ?, updated_at = ?
            WHERE id = ?`,
           [
             provinceId,
@@ -1846,14 +2114,68 @@ export function createTravelRouter(deps: TravelRouterDeps) {
             roundedLat,
             roundedLng,
             cleanBaseFare,
+            cleanRatePerKm,
+            cleanTripType,
             isActive !== undefined ? (isActive ? 1 : 0) : 1,
             nowIso,
             id,
           ]
         );
 
-        // If destination coordinates changed, invalidate previous approval immediately
-        if (coordsChanged) {
+        // If coordinates changed (or route did not yet exist) and valid precomputed OSRM route is supplied, upsert atomically
+        if ((coordsChanged || !existingRoute) && precomputedRoute) {
+          const routeId =
+            existingRoute?.id || `TRV-CRT-${Date.now().toString().slice(-6)}-${crypto.randomInt(10, 99)}`;
+          await tx.run(
+            `INSERT INTO travel_city_routes (
+              id, city_id, origin_name, origin_address, origin_lat, origin_lng,
+              outbound_distance_km, outbound_duration_min, outbound_geometry,
+              return_distance_km, return_duration_min, return_geometry,
+              round_trip_distance_km, round_trip_duration_min,
+              routing_provider, calculated_at, approval_status, approved_at, approved_by, is_active, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, 0, ?)
+            ON CONFLICT(city_id) DO UPDATE SET
+              origin_name = excluded.origin_name,
+              origin_address = excluded.origin_address,
+              origin_lat = excluded.origin_lat,
+              origin_lng = excluded.origin_lng,
+              outbound_distance_km = excluded.outbound_distance_km,
+              outbound_duration_min = excluded.outbound_duration_min,
+              outbound_geometry = excluded.outbound_geometry,
+              return_distance_km = excluded.return_distance_km,
+              return_duration_min = excluded.return_duration_min,
+              return_geometry = excluded.return_geometry,
+              round_trip_distance_km = excluded.round_trip_distance_km,
+              round_trip_duration_min = excluded.round_trip_duration_min,
+              routing_provider = excluded.routing_provider,
+              calculated_at = excluded.calculated_at,
+              approval_status = 'pending',
+              approved_at = NULL,
+              approved_by = NULL,
+              is_active = 0,
+              updated_at = excluded.updated_at`,
+            [
+              routeId,
+              id,
+              TRAVEL_FIXED_ORIGIN.name,
+              TRAVEL_FIXED_ORIGIN.address,
+              TRAVEL_FIXED_ORIGIN.lat,
+              TRAVEL_FIXED_ORIGIN.lng,
+              precomputedRoute.outboundDistanceKm,
+              precomputedRoute.outboundDurationMin,
+              JSON.stringify(precomputedRoute.outboundGeometry),
+              precomputedRoute.returnDistanceKm,
+              precomputedRoute.returnDurationMin,
+              JSON.stringify(precomputedRoute.returnGeometry),
+              precomputedRoute.roundTripDistanceKm,
+              precomputedRoute.roundTripDurationMin,
+              precomputedRoute.routingProvider,
+              precomputedRoute.calculatedAt,
+              nowIso,
+            ]
+          );
+        } else if (coordsChanged) {
+          // If coordinates changed without precomputed route, mark for recalculation
           await tx.run(
             `UPDATE travel_city_routes
              SET approval_status = 'needs_recalculation', is_active = 0, updated_at = ?
@@ -1863,18 +2185,26 @@ export function createTravelRouter(deps: TravelRouterDeps) {
         }
       });
 
-      let routeResult: ReturnType<typeof buildCityRouteObject> = null;
       let routingWarning: string | null = null;
-      if (coordsChanged) {
+      if ((coordsChanged || !existingRoute) && !precomputedRoute) {
         try {
-          const calc = await calculateAndSaveCityRoute(id);
-          routeResult = calc.route;
+          await calculateAndSaveCityRoute(id);
         } catch (routeErr: any) {
           routingWarning =
             routeErr instanceof TravelRoutingUnavailableError
               ? routeErr.message
               : 'Perhitungan rute belum tersedia.';
         }
+      }
+
+      // Mandatory DB read-back verification before confirming success
+      const persistedCity = await loadPersistedAdminCity(id);
+      if (!persistedCity) {
+        return res.status(500).json({
+          success: false,
+          code: 'PERSISTENCE_VERIFICATION_FAILED',
+          message: 'Perubahan rute gagal diverifikasi pada database server.',
+        });
       }
 
       res.json({
@@ -1884,18 +2214,28 @@ export function createTravelRouter(deps: TravelRouterDeps) {
         message: coordsChanged
           ? routingWarning
             ? `Kota/Kabupaten diperbarui, namun ${routingWarning}`
-            : 'Data Kota/Kabupaten diperbarui dan rute jalan telah dihitung ulang. Silakan tinjau peta lalu setujui ulang rute.'
-          : 'Data Kota/Kabupaten berhasil diperbarui.',
-        data: { id, route: routeResult },
+            : 'Data rute diperbarui permanen di database dan jalur jalan dihitung ulang. Silakan tinjau peta lalu setujui ulang rute.'
+          : 'Perubahan rute berhasil disimpan permanen ke database.',
+        data: persistedCity,
       });
     } catch (error: any) {
-      res.status(400).json({ success: false, message: error.message });
+      res.status(400).json({ success: false, message: error.message || 'Gagal memperbarui rute Travel.' });
     }
   });
 
-  router.delete('/admin/travel/cities/:id', adminLimiter, checkAdminAuth, async (req: Request, res: Response) => {
+  router.delete(
+    '/admin/travel/cities/:id',
+    adminLimiter,
+    checkAdminAuth,
+    requirePersistentStorage,
+    async (req: Request, res: Response) => {
     const { id } = req.params;
     try {
+      const existing = await dbAdapter.get<{ id: string }>(`SELECT id FROM travel_cities WHERE id = ?`, [id]);
+      if (!existing) {
+        return res.status(404).json({ success: false, message: 'Rute Kota/Kabupaten tidak ditemukan di database.' });
+      }
+
       const histBooking = await dbAdapter.get<{ c: number }>(
         `SELECT COUNT(*) as c FROM travel_bookings WHERE city_id = ?`,
         [id]
@@ -1908,6 +2248,7 @@ export function createTravelRouter(deps: TravelRouterDeps) {
         });
         return res.json({
           success: true,
+          archived: true,
           message: 'Kota/Kabupaten memiliki riwayat booking sehingga dinonaktifkan tanpa menghapus data historis.',
         });
       }
@@ -1927,7 +2268,16 @@ export function createTravelRouter(deps: TravelRouterDeps) {
         await tx.run(`DELETE FROM travel_cities WHERE id = ?`, [id]);
       });
 
-      res.json({ success: true, message: 'Kota/Kabupaten dan rute terkait berhasil dihapus.' });
+      // Verify deletion in DB
+      const checkStillExists = await dbAdapter.get<{ id: string }>(`SELECT id FROM travel_cities WHERE id = ?`, [id]);
+      if (checkStillExists) {
+        return res.status(500).json({
+          success: false,
+          message: 'Penghapusan rute belum terkonfirmasi di database server.',
+        });
+      }
+
+      res.json({ success: true, deletedId: id, message: 'Kota/Kabupaten dan rute terkait berhasil dihapus permanen dari database.' });
     } catch (error: any) {
       res.status(400).json({ success: false, message: error.message });
     }
@@ -1938,13 +2288,14 @@ export function createTravelRouter(deps: TravelRouterDeps) {
     '/admin/travel/cities/:id/calculate-route',
     adminLimiter,
     checkAdminAuth,
+    requirePersistentStorage,
     async (req: Request, res: Response) => {
       const { id } = req.params;
       try {
         const { route } = await calculateAndSaveCityRoute(id);
         res.json({
           success: true,
-          message: 'Rute jalan berhasil dihitung otomatis (pergi & pulang). Silakan periksa peta lalu setujui rute.',
+          message: 'Rute jalan berhasil dihitung otomatis (pergi & pulang) dan disimpan ke database. Silakan periksa peta lalu setujui rute.',
           data: route,
         });
       } catch (error: any) {
@@ -1968,6 +2319,7 @@ export function createTravelRouter(deps: TravelRouterDeps) {
     '/admin/travel/cities/:id/approve-route',
     adminLimiter,
     checkAdminAuth,
+    requirePersistentStorage,
     async (req: Request, res: Response) => {
       const { id } = req.params;
       try {
@@ -2058,9 +2410,18 @@ export function createTravelRouter(deps: TravelRouterDeps) {
           );
         });
 
+        const persistedCity = await loadPersistedAdminCity(id);
+        if (!persistedCity || persistedCity.route?.approvalStatus !== 'approved' || !persistedCity.route?.isActive) {
+          return res.status(500).json({
+            success: false,
+            message: 'Status persetujuan rute gagal diverifikasi di database server.',
+          });
+        }
+
         res.json({
           success: true,
-          message: `Rute tujuan ${row.city_name}, ${row.province_name} berhasil disetujui dan sekarang tampil untuk pelanggan.`,
+          message: `Rute tujuan ${row.city_name}, ${row.province_name} berhasil disetujui permanen dan sekarang tampil untuk pelanggan.`,
+          data: persistedCity,
         });
       } catch (error: any) {
         res.status(500).json({ success: false, message: error.message });
@@ -2073,14 +2434,23 @@ export function createTravelRouter(deps: TravelRouterDeps) {
     '/admin/travel/cities/:id/deactivate-route',
     adminLimiter,
     checkAdminAuth,
+    requirePersistentStorage,
     async (req: Request, res: Response) => {
       const { id } = req.params;
       try {
-        await dbAdapter.run(
+        const result = await dbAdapter.run(
           `UPDATE travel_city_routes SET is_active = 0, updated_at = ? WHERE city_id = ?`,
           [new Date().toISOString(), id]
         );
-        res.json({ success: true, message: 'Rute dinonaktifkan dari pilihan pelanggan.' });
+        if (result.changes === 0) {
+          return res.status(404).json({ success: false, message: 'Rute Kota/Kabupaten tidak ditemukan.' });
+        }
+        const persistedCity = await loadPersistedAdminCity(id);
+        res.json({
+          success: true,
+          message: 'Rute berhasil dinonaktifkan permanen dari pilihan pelanggan.',
+          data: persistedCity,
+        });
       } catch (error: any) {
         res.status(500).json({ success: false, message: error.message });
       }

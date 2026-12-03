@@ -304,6 +304,8 @@ export interface TravelCityItem {
   officeLat: number;
   officeLng: number;
   baseFare: number;
+  ratePerKm?: number;
+  tripType?: 'one_way' | 'round_trip' | 'both';
   isActive?: boolean;
   routeId?: string;
   outboundDistanceKm?: number;
@@ -373,6 +375,10 @@ export interface TravelQuoteResult {
 }
 
 export interface TravelAdminOverview {
+  database?: {
+    mode: string;
+    persistent: boolean;
+  };
   origin: TravelOriginInfo;
   settings: TravelSettings;
   schedules: TravelScheduleItem[];
@@ -450,3 +456,73 @@ export interface TravelRoutePreviewResult {
   };
   taxiEstimate: TravelInternalTaxiEstimate;
 }
+
+export interface TravelBookingPrefill {
+  provinceId?: string;
+  cityId?: string;
+  tripType?: 'one_way' | 'round_trip';
+  passengerCount?: number;
+}
+
+export interface AssistantChatContext {
+  flow?: 'travel' | 'rental' | null;
+  step?: 'destination' | 'trip_type' | 'passengers' | 'ready' | null;
+  provinceId?: string;
+  provinceName?: string;
+  cityId?: string;
+  cityName?: string;
+  tripType?: 'one_way' | 'round_trip';
+  passengerCount?: number;
+  rentalDate?: string;
+  rentalCity?: string;
+}
+
+export interface AssistantBookingAction {
+  type: 'book_travel' | 'book_rental' | 'open_tracker' | 'contact_cs';
+  label: string;
+  prefill?: {
+    provinceId?: string;
+    cityId?: string;
+    tripType?: 'one_way' | 'round_trip';
+    passengerCount?: number;
+    city?: string;
+    model?: string;
+    date?: string;
+  };
+}
+
+export interface AssistantCardRow {
+  label: string;
+  value: string;
+  highlight?: boolean;
+}
+
+export interface AssistantResponseCard {
+  badge: string;
+  title: string;
+  subtitle?: string;
+  rows: AssistantCardRow[];
+  note?: string;
+}
+
+export interface AssistantChatReply {
+  reply: string;
+  intent: string;
+  quickReplies?: string[];
+  card?: AssistantResponseCard;
+  action?: AssistantBookingAction;
+  context: AssistantChatContext;
+  isFallback?: boolean;
+}
+
+export interface AssistantFaqItem {
+  id: string;
+  question: string;
+  keywords: string;
+  answer: string;
+  category: string;
+  is_active: number;
+  created_at?: string;
+  updated_at?: string;
+}
+

@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
+  TravelBookingPrefill,
   TravelCityItem,
   TravelConfigResponse,
   TravelQuoteResult,
@@ -33,6 +34,7 @@ import { TravelRouteMap } from '../components/TravelRouteMap';
 import { Logo } from '../components/Logo';
 
 interface TravelBookingPageProps {
+  prefill?: TravelBookingPrefill;
   onBackHome: () => void;
   onOpenPaymentModal: (bookingNumber: string) => void;
   onOpenTracker: (bookingNumber: string) => void;
@@ -58,11 +60,13 @@ function formatDuration(minutes?: number | null): string {
 }
 
 export const TravelBookingPage: React.FC<TravelBookingPageProps> = ({
+  prefill,
   onBackHome,
   onOpenPaymentModal,
   onOpenTracker,
   onOpenRental,
 }) => {
+  const pendingPrefillCityIdRef = useRef<string | null>(prefill?.cityId || null);
   const [config, setConfig] = useState<TravelConfigResponse | null>(null);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -110,15 +114,34 @@ export const TravelBookingPage: React.FC<TravelBookingPageProps> = ({
       .then((data) => {
         if (!active) return;
         const initialMin = data.settings.minPassengers || 1;
+        const initialMax = data.settings.maxPassengers || 4;
         setConfig(data);
-        setPassengerCount(initialMin);
-        setPassengerInput(String(initialMin));
+
+        const prefillPax =
+          prefill?.passengerCount &&
+          prefill.passengerCount >= initialMin &&
+          prefill.passengerCount <= initialMax
+            ? prefill.passengerCount
+            : initialMin;
+        setPassengerCount(prefillPax);
+        setPassengerInput(String(prefillPax));
         setPassengerWarning(null);
-        if (!data.settings.allowOneWay && data.settings.allowRoundTrip) {
+
+        if (prefill?.tripType === 'round_trip' && data.settings.allowRoundTrip) {
+          setTripType('round_trip');
+        } else if (prefill?.tripType === 'one_way' && data.settings.allowOneWay) {
+          setTripType('one_way');
+        } else if (!data.settings.allowOneWay && data.settings.allowRoundTrip) {
           setTripType('round_trip');
         } else {
           setTripType('one_way');
         }
+
+        if (prefill?.provinceId && data.provinces.some((p) => p.id === prefill.provinceId)) {
+          pendingPrefillCityIdRef.current = prefill.cityId || null;
+          setProvinceId(prefill.provinceId);
+        }
+
         if (data.schedules.length > 0) {
           setDepartureTime(data.schedules[0].departureTime);
         }
@@ -134,7 +157,7 @@ export const TravelBookingPage: React.FC<TravelBookingPageProps> = ({
     return () => {
       active = false;
     };
-  }, []);
+  }, [prefill?.provinceId, prefill?.cityId, prefill?.tripType, prefill?.passengerCount]);
 
   // Load approved active cities whenever province changes
   useEffect(() => {
@@ -152,6 +175,13 @@ export const TravelBookingPage: React.FC<TravelBookingPageProps> = ({
       .then((data) => {
         if (!active) return;
         setCities(data);
+        if (pendingPrefillCityIdRef.current) {
+          const targetCityId = pendingPrefillCityIdRef.current;
+          pendingPrefillCityIdRef.current = null;
+          if (data.some((c) => c.id === targetCityId)) {
+            setCityId(targetCityId);
+          }
+        }
       })
       .catch(() => {
         if (!active) return;

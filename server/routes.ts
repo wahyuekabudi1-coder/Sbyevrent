@@ -1,6 +1,17 @@
 import express, { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
-import { dbAdapter, dbTransaction, ensureDatabaseReady, getDatabaseMode, isPersistentDatabase } from './db.ts';
+import {
+  DatabaseConfigurationError,
+  dbAdapter,
+  dbTransaction,
+  ensureDatabaseReady,
+  getDatabaseDiagnostics,
+  getDatabaseMode,
+  getSchemaVersion,
+  isPersistentDatabase,
+  requirePersistentStorage,
+  sanitizeDbErrorMessage,
+} from './db.ts';
 import {
   ArtoPayError,
   SafePaymentUrlDiagnostic,
@@ -15,17 +26,34 @@ import {
 import { createRateLimiter } from './rateLimit.ts';
 import { generateInvoicePdfBuffer, ServerInvoiceData } from './invoicePdf.ts';
 import { createTravelRouter } from './travelRoutes.ts';
+import { createAssistantRouter } from './assistantRoutes.ts';
 
 export const apiRouter = express.Router();
 
-// Ensure DB schema & migrations are always initialized before handling any API request
-apiRouter.use(async (_req: Request, res: Response, next: NextFunction) => {
+// Ensure DB schema & migrations are always initialized before handling any API request.
+// GET /health handles its own probe so fail-closed diagnostics are always observable cleanly.
+apiRouter.use(async (req: Request, res: Response, next: NextFunction) => {
+  if (req.method === 'GET' && req.path === '/health') {
+    return next();
+  }
   try {
     await ensureDatabaseReady();
     next();
   } catch (err: any) {
-    console.error('[DB Init Error]:', err);
-    res.status(500).json({ success: false, message: 'Gagal menginisialisasi koneksi database.' });
+    if (err instanceof DatabaseConfigurationError) {
+      console.error('[DB Fail-Closed]:', err.code);
+      return res.status(err.status).json({
+        success: false,
+        code: err.code,
+        message: err.message,
+      });
+    }
+    console.error('[DB Init Error]:', sanitizeDbErrorMessage(err));
+    return res.status(503).json({
+      success: false,
+      code: 'DB_INIT_FAILED',
+      message: 'Gagal menginisialisasi koneksi database.',
+    });
   }
 });
 
@@ -85,8 +113,11 @@ async function getPaymentTimeoutMinutes(): Promise<number> {
   return 15;
 }
 
-// Helper: Consistent backend expiry enforcement (NEVER cancels paid bookings!)
+// Helper: Consistent backend expiry enforcement (NEVER cancels paid bookings or writes on ephemeral DB!)
 export async function cleanExpiredBookings(): Promise<number> {
+  if (!isPersistentDatabase()) {
+    return 0;
+  }
   const now = new Date().toISOString();
   const result = await dbAdapter.run(
     `UPDATE bookings
@@ -359,12 +390,25 @@ function buildServerInvoiceData(
 // 0. HEALTH & GATEWAY STATUS (NO SECRETS EXPOSED)
 // -------------------------------------------------------------
 apiRouter.get('/health', async (_req: Request, res: Response) => {
+  let diag = getDatabaseDiagnostics();
   let databaseConnected = false;
-  try {
-    const probe = await dbAdapter.get<{ ok: number }>(`SELECT 1 AS ok`);
-    databaseConnected = Number(probe?.ok) === 1;
-  } catch {
-    databaseConnected = false;
+  let connectionError: string | null = null;
+
+  if (!diag.failClosedTriggered) {
+    try {
+      await ensureDatabaseReady();
+      const probe = await dbAdapter.get<{ ok: number }>(`SELECT 1 AS ok`);
+      databaseConnected = Number(probe?.ok) === 1;
+      diag = getDatabaseDiagnostics();
+    } catch (err: any) {
+      databaseConnected = false;
+      connectionError =
+        err instanceof DatabaseConfigurationError
+          ? err.message
+          : sanitizeDbErrorMessage(err);
+    }
+  } else {
+    connectionError = diag.configErrorMessage;
   }
 
   const handlerHeader = String(res.getHeader('X-SJT-API-Handler') || 'express');
@@ -372,15 +416,39 @@ apiRouter.get('/health', async (_req: Request, res: Response) => {
     ? process.env.VERCEL_ENV || 'production'
     : process.env.NODE_ENV || 'development';
 
-  res.json({
-    status: 'ok',
+  const isHealthy = databaseConnected && !diag.failClosedTriggered;
+  const healthStatus = !isHealthy
+    ? 'error'
+    : diag.persistent
+    ? 'ok'
+    : 'degraded';
+
+  res.status(isHealthy ? 200 : 503).json({
+    status: healthStatus,
     handler: handlerHeader,
     version: runtimeVersion,
     timestamp: new Date().toISOString(),
     environment: process.env.NODE_ENV || 'development',
-    databaseMode: getDatabaseMode(),
-    persistentDatabase: isPersistentDatabase(),
+    databaseMode: diag.mode,
+    persistentDatabase: diag.persistent,
+    productionVerifiedPersistent: diag.productionVerifiedPersistent,
     databaseConnected,
+    schemaVersion: getSchemaVersion(),
+    databaseDiagnostics: {
+      isVercel: diag.isVercel,
+      isVercelProduction: diag.isVercelProduction,
+      isServerless: diag.isServerless,
+      tursoUrlConfigured: diag.tursoUrlConfigured,
+      tursoUrlSource: diag.tursoUrlSource,
+      tursoUrlProtocolValid: diag.tursoUrlProtocolValid,
+      tursoAuthTokenConfigured: diag.tursoAuthTokenConfigured,
+      tursoAuthTokenSource: diag.tursoAuthTokenSource,
+      tursoConfigValid: diag.tursoConfigValid,
+      failClosedTriggered: diag.failClosedTriggered,
+      configErrorCode: diag.configErrorCode,
+      configErrorMessage: diag.configErrorMessage,
+      connectionError,
+    },
     paymentGateway: {
       provider: 'artopay',
       ...getArtoPayStatusSummary(),
@@ -401,7 +469,9 @@ apiRouter.get('/settings', async (_req: Request, res: Response) => {
     for (const r of rows) {
       settings[r.key] = r.value;
     }
-    settings.payment_gateway = 'artopay';
+    if (!settings.payment_gateway) {
+      settings.payment_gateway = 'artopay';
+    }
     res.json({ success: true, data: settings });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -497,7 +567,7 @@ apiRouter.get('/availability', async (req: Request, res: Response) => {
 // 3. BOOKING ENGINE: RENTAL & TAXI (Server-Recalculated Price, ArtoPay Ready)
 // -------------------------------------------------------------
 
-apiRouter.post('/bookings/rental', bookingLimiter, async (req: Request, res: Response) => {
+apiRouter.post('/bookings/rental', bookingLimiter, requirePersistentStorage, async (req: Request, res: Response) => {
   await cleanExpiredBookings();
 
   const {
@@ -679,7 +749,7 @@ apiRouter.post('/bookings/rental', bookingLimiter, async (req: Request, res: Res
 });
 
 // Taxi Electric Booking Engine (Unified ArtoPay Payment Link & Consistent Expiry)
-apiRouter.post('/bookings/taxi', bookingLimiter, async (req: Request, res: Response) => {
+apiRouter.post('/bookings/taxi', bookingLimiter, requirePersistentStorage, async (req: Request, res: Response) => {
   await cleanExpiredBookings();
 
   const {
@@ -994,7 +1064,7 @@ apiRouter.get('/payment/:bookingNumber', paymentLimiter, async (req: Request, re
 });
 
 // Buat atau ambil ArtoPay Payment Link resmi (mendukung regenerasi jika failed/expired tanpa duplikasi booking)
-apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, async (req: Request, res: Response) => {
+apiRouter.post('/payments/:bookingNumber/create-link', paymentLimiter, requirePersistentStorage, async (req: Request, res: Response) => {
   await cleanExpiredBookings();
   const bookingNumber = String(req.params.bookingNumber || '').trim().toUpperCase();
   const headerToken = (req.headers['x-booking-token'] as string) || req.body?.bookingAccessToken || '';
@@ -1412,6 +1482,14 @@ apiRouter.get('/payments/:bookingNumber/status', paymentLimiter, async (req: Req
             Math.round(detail.totalAmount) === Math.round(Number(booking.total_amount));
 
           if (idMatches && refMatches && currencyMatches && amountMatches) {
+            if (!isPersistentDatabase()) {
+              return res.status(503).json({
+                success: false,
+                code: 'PERSISTENT_DATABASE_REQUIRED',
+                message:
+                  'Status pembayaran tidak dapat disimpan karena server masih menggunakan database sementara (/tmp).',
+              });
+            }
             const paidAtFinal = detail.paidAt || nowIso;
             const paymentMethodFinal = detail.paidWith || 'ArtoPay Digital Payment';
             const txIdFinal = detail.paymentIntentId || detail.paymentLinkId || booking.payment_link_id;
@@ -1555,7 +1633,7 @@ apiRouter.get('/payments/:bookingNumber/status', paymentLimiter, async (req: Req
 // 5. ARTOPAY WEBHOOK CALLBACK ENDPOINT (HMAC-SHA256 VERIFIED)
 // -------------------------------------------------------------
 
-apiRouter.post('/webhooks/artopay', webhookLimiter, async (req: Request, res: Response) => {
+apiRouter.post('/webhooks/artopay', webhookLimiter, requirePersistentStorage, async (req: Request, res: Response) => {
   const nowIso = new Date().toISOString();
   const signatureHeader = (req.headers['x-signature'] as string) || '';
   const callbackIdHeader = ((req.headers['x-callback-id'] as string) || '').trim();
@@ -2227,7 +2305,7 @@ apiRouter.get('/driver/:driverId/trips', async (req: Request, res: Response) => 
   }
 });
 
-apiRouter.post('/driver/confirm-ready', async (req: Request, res: Response) => {
+apiRouter.post('/driver/confirm-ready', requirePersistentStorage, async (req: Request, res: Response) => {
   const { bookingId, driverId, status } = req.body || {};
   if (!bookingId || !driverId) {
     return res.status(400).json({ success: false, message: 'Data booking dan driver wajib disertakan.' });
@@ -2479,7 +2557,7 @@ apiRouter.get('/admin/vehicles', checkAdminAuth, async (_req: Request, res: Resp
   }
 });
 
-apiRouter.post('/admin/vehicles', checkAdminAuth, async (req: Request, res: Response) => {
+apiRouter.post('/admin/vehicles', checkAdminAuth, requirePersistentStorage, async (req: Request, res: Response) => {
   const { code, model, plateNumber, city, driverName, driverPhone, inMaintenance, notes } = req.body || {};
   if (!model || !plateNumber || !city) {
     return res.status(400).json({ success: false, message: 'Model kendaraan, nomor plat, dan kota wajib diisi.' });
@@ -2503,7 +2581,7 @@ apiRouter.post('/admin/vehicles', checkAdminAuth, async (req: Request, res: Resp
   }
 });
 
-apiRouter.put('/admin/vehicles/:id', checkAdminAuth, async (req: Request, res: Response) => {
+apiRouter.put('/admin/vehicles/:id', checkAdminAuth, requirePersistentStorage, async (req: Request, res: Response) => {
   const { id } = req.params;
   const { code, model, plateNumber, city, driverName, driverPhone, inMaintenance, isActive, notes } = req.body || {};
 
@@ -2532,7 +2610,7 @@ apiRouter.put('/admin/vehicles/:id', checkAdminAuth, async (req: Request, res: R
   }
 });
 
-apiRouter.delete('/admin/vehicles/:id', checkAdminAuth, async (req: Request, res: Response) => {
+apiRouter.delete('/admin/vehicles/:id', checkAdminAuth, requirePersistentStorage, async (req: Request, res: Response) => {
   const { id } = req.params;
   try {
     const activeBooking = await dbAdapter.get<{ c: number }>(
@@ -2571,7 +2649,7 @@ apiRouter.get('/admin/drivers', checkAdminAuth, async (_req: Request, res: Respo
   }
 });
 
-apiRouter.post('/admin/drivers', checkAdminAuth, async (req: Request, res: Response) => {
+apiRouter.post('/admin/drivers', checkAdminAuth, requirePersistentStorage, async (req: Request, res: Response) => {
   const { name, phone, idCardNumber, authPin, notes } = req.body || {};
   if (!name || !phone) {
     return res.status(400).json({ success: false, message: 'Nama dan nomor telepon driver wajib diisi.' });
@@ -2590,7 +2668,7 @@ apiRouter.post('/admin/drivers', checkAdminAuth, async (req: Request, res: Respo
   }
 });
 
-apiRouter.put('/admin/drivers/:id', checkAdminAuth, async (req: Request, res: Response) => {
+apiRouter.put('/admin/drivers/:id', checkAdminAuth, requirePersistentStorage, async (req: Request, res: Response) => {
   const { id } = req.params;
   const { name, phone, idCardNumber, authPin, isActive, assignedVehicleId, notes } = req.body || {};
 
@@ -2789,7 +2867,7 @@ apiRouter.get('/admin/invoices/:bookingNumber/pdf', checkAdminAuth, async (req: 
 });
 
 // Admin: Ubah status operasional / assign driver / batalkan booking (TIDAK boleh ubah payment_status ke 'paid' secara manual!)
-apiRouter.patch('/admin/bookings/:id', checkAdminAuth, async (req: Request, res: Response) => {
+apiRouter.patch('/admin/bookings/:id', checkAdminAuth, requirePersistentStorage, async (req: Request, res: Response) => {
   const { id } = req.params;
   const { bookingStatus, paymentStatus, assignedDriverId, assignedVehicleId, adminNotes } = req.body || {};
 
@@ -2877,7 +2955,7 @@ apiRouter.patch('/admin/bookings/:id', checkAdminAuth, async (req: Request, res:
 });
 
 // Admin: Batalkan Booking secara sah (melepas unit & membatalkan Payment Link jika belum dibayar)
-apiRouter.post('/admin/bookings/:id/cancel', checkAdminAuth, async (req: Request, res: Response) => {
+apiRouter.post('/admin/bookings/:id/cancel', checkAdminAuth, requirePersistentStorage, async (req: Request, res: Response) => {
   const { id } = req.params;
   const { reason } = req.body || {};
 
@@ -2962,7 +3040,7 @@ apiRouter.get('/admin/driver-dispatch', checkAdminAuth, async (req: Request, res
 });
 
 // Module 7: Pengaturan Harga & Sistem
-apiRouter.post('/admin/pricing/update', checkAdminAuth, async (req: Request, res: Response) => {
+apiRouter.post('/admin/pricing/update', checkAdminAuth, requirePersistentStorage, async (req: Request, res: Response) => {
   const { id, price, overtimeRate, extraKmRate } = req.body || {};
   if (!id || price === undefined || Number(price) <= 0) {
     return res.status(400).json({ success: false, message: 'ID tarif dan harga baru yang valid wajib diisi.' });
@@ -2983,7 +3061,7 @@ apiRouter.post('/admin/pricing/update', checkAdminAuth, async (req: Request, res
   }
 });
 
-apiRouter.post('/admin/settings/update', checkAdminAuth, async (req: Request, res: Response) => {
+apiRouter.post('/admin/settings/update', checkAdminAuth, requirePersistentStorage, async (req: Request, res: Response) => {
   const { key, value } = req.body || {};
   if (!key || value === undefined) {
     return res.status(400).json({ success: false, message: 'Key dan Value wajib diisi.' });
@@ -3057,7 +3135,7 @@ apiRouter.get('/reviews', async (_req: Request, res: Response) => {
   }
 });
 
-apiRouter.post('/reviews', async (req: Request, res: Response) => {
+apiRouter.post('/reviews', requirePersistentStorage, async (req: Request, res: Response) => {
   try {
     const { customerName, location, rating, comment } = req.body || {};
     const cleanName = typeof customerName === 'string' ? customerName.trim() : '';
@@ -3105,7 +3183,7 @@ apiRouter.get('/admin/reviews', checkAdminAuth, async (_req: Request, res: Respo
   }
 });
 
-apiRouter.patch('/admin/reviews/:id/publish', checkAdminAuth, async (req: Request, res: Response) => {
+apiRouter.patch('/admin/reviews/:id/publish', checkAdminAuth, requirePersistentStorage, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const targetStatus = req.body?.status === 'pending' ? 'pending' : 'published';
@@ -3124,7 +3202,7 @@ apiRouter.patch('/admin/reviews/:id/publish', checkAdminAuth, async (req: Reques
   }
 });
 
-apiRouter.delete('/admin/reviews/:id', checkAdminAuth, async (req: Request, res: Response) => {
+apiRouter.delete('/admin/reviews/:id', checkAdminAuth, requirePersistentStorage, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const result = await dbAdapter.run(`DELETE FROM reviews WHERE id = ?`, [id]);
@@ -3146,6 +3224,17 @@ apiRouter.use(
     bookingLimiter,
     adminLimiter,
     getPaymentTimeoutMinutes,
+    getLocalDateString,
+  })
+);
+
+// -------------------------------------------------------------
+// 11. EV RENT ASSISTANT (Free DB-Driven Chatbot + Admin FAQ CRUD)
+// -------------------------------------------------------------
+apiRouter.use(
+  createAssistantRouter({
+    checkAdminAuth,
+    adminLimiter,
     getLocalDateString,
   })
 );

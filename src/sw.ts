@@ -10,7 +10,7 @@ declare let self: ServiceWorkerGlobalScope & {
   __WB_MANIFEST: Array<{ url: string; revision: string | null }>;
 };
 
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 const FONTS_CACHE = `sjt-evrent-${CACHE_VERSION}-fonts`;
 const STATIC_ASSETS_CACHE = `sjt-evrent-${CACHE_VERSION}-static`;
 const PUBLIC_CATALOG_CACHE = `sjt-evrent-${CACHE_VERSION}-public-catalog`;
@@ -44,7 +44,7 @@ self.addEventListener('message', (event) => {
   }
 });
 
-// STRICT SECURITY LIST: Never cache sensitive endpoints, payments, bookings, invoices, auth, admin, or driver routes
+// STRICT LIVE-ONLY LIST: Never cache sensitive, admin, booking, payment, chatbot, or dynamic travel route endpoints
 function isSensitiveOrDynamicPath(pathname: string): boolean {
   return (
     pathname.startsWith('/api/bookings') ||
@@ -53,20 +53,14 @@ function isSensitiveOrDynamicPath(pathname: string): boolean {
     pathname.startsWith('/api/invoices') ||
     pathname.startsWith('/api/admin') ||
     pathname.startsWith('/api/driver') ||
-    pathname.startsWith('/api/travel/bookings') ||
-    pathname.startsWith('/api/travel/route')
+    pathname.startsWith('/api/travel') ||
+    pathname.startsWith('/api/assistant')
   );
 }
 
 // Safe public read-only catalog endpoints eligible for Network-First caching
 function isSafePublicCatalogApi(pathname: string): boolean {
-  return (
-    pathname === '/api/pricing' ||
-    pathname === '/api/reviews' ||
-    pathname === '/api/travel/config' ||
-    pathname === '/api/travel/provinces' ||
-    pathname === '/api/travel/cities'
-  );
+  return pathname === '/api/pricing' || pathname === '/api/reviews';
 }
 
 // 1. Network-First for safe, non-sensitive public catalog GET data (always fresh online; read-only fallback offline)

@@ -6,7 +6,7 @@ import { VehicleFleet } from './components/VehicleFleet';
 import { ServicesAndPackages } from './components/ServicesAndPackages';
 import { CustomerReviews } from './components/CustomerReviews';
 import { Footer } from './components/Footer';
-import { CustomerServiceWidget } from './components/CustomerServiceWidget';
+import { EvRentAssistantWidget } from './components/EvRentAssistantWidget';
 import { RentalBookingPage } from './pages/RentalBookingPage';
 import { TravelBookingPage } from './pages/TravelBookingPage';
 import { PaymentModal } from './components/PaymentModal';
@@ -19,14 +19,17 @@ import { PWAConnectivityAndUpdate } from './components/PWAConnectivityAndUpdate'
 import { PWAInstallBanner } from './components/PWAInstallPrompt';
 import { MobileAppBottomNav } from './components/MobileAppBottomNav';
 import { api } from './lib/api';
-import { RentalPricingItem } from './types';
+import { RentalPricingItem, TravelBookingPrefill } from './types';
 
 export default function App() {
   const [currentPage, setCurrentPage] = useState<string>('home');
   const [pricingList, setPricingList] = useState<RentalPricingItem[]>([]);
 
-  // Fixed Page Rental Prefill
-  const [rentalPrefill, setRentalPrefill] = useState<{ model?: string; hours?: number; city?: string } | undefined>();
+  // Fixed Page Rental & Travel Prefill
+  const [rentalPrefill, setRentalPrefill] = useState<
+    { model?: string; hours?: number; city?: string; date?: string } | undefined
+  >();
+  const [travelPrefill, setTravelPrefill] = useState<TravelBookingPrefill | undefined>();
   
   // Tracker Modal
   const [isTrackerOpen, setIsTrackerOpen] = useState(false);
@@ -151,13 +154,14 @@ export default function App() {
   };
 
   // Handler ke Halaman Fix Rental Booking (Bukan Modal/Jendela Mengambang)
-  const handleOpenRental = (prefill?: { model?: string; hours?: number; city?: string }) => {
+  const handleOpenRental = (prefill?: { model?: string; hours?: number; city?: string; date?: string }) => {
     setRentalPrefill(prefill);
     handleNavigatePage('rental-booking');
   };
 
-  // Handler ke Halaman Layanan Travel
-  const handleOpenTravel = () => {
+  // Handler ke Halaman Layanan Travel (mendukung prefill dari EV Rent Assistant)
+  const handleOpenTravel = (prefill?: TravelBookingPrefill) => {
+    setTravelPrefill(prefill);
     handleNavigatePage('travel-booking');
   };
 
@@ -231,7 +235,7 @@ export default function App() {
           currentPage={currentPage}
           onNavigatePage={handleNavigatePage}
           onOpenRental={() => handleOpenRental()}
-          onOpenTravel={handleOpenTravel}
+          onOpenTravel={() => handleOpenTravel()}
           onOpenTracker={() => setIsTrackerOpen(true)}
         />
         <main className="flex-1">
@@ -255,7 +259,7 @@ export default function App() {
         <Footer
           onNavigatePage={handleNavigatePage}
           onOpenRental={() => handleOpenRental()}
-          onOpenTravel={handleOpenTravel}
+          onOpenTravel={() => handleOpenTravel()}
           onOpenCs={() => setIsCsOpen(true)}
         />
 
@@ -281,17 +285,20 @@ export default function App() {
           onRedirectToPaymentResult={handleRedirectToPaymentResult}
         />
 
-        <CustomerServiceWidget
+        <EvRentAssistantWidget
           isOpen={isCsOpen}
           onToggle={() => setIsCsOpen((prev) => !prev)}
           onClose={() => setIsCsOpen(false)}
+          onBookTravel={handleOpenTravel}
+          onBookRental={handleOpenRental}
+          onOpenTracker={() => setIsTrackerOpen(true)}
         />
 
         <MobileAppBottomNav
           currentPage={currentPage}
           onNavigateHome={() => handleNavigatePage('home')}
           onOpenRental={() => handleOpenRental()}
-          onOpenTravel={handleOpenTravel}
+          onOpenTravel={() => handleOpenTravel()}
           onOpenTracker={() => setIsTrackerOpen(true)}
         />
         <PWAConnectivityAndUpdate />
@@ -333,17 +340,20 @@ export default function App() {
           }}
         />
 
-        <CustomerServiceWidget
+        <EvRentAssistantWidget
           isOpen={isCsOpen}
           onToggle={() => setIsCsOpen((prev) => !prev)}
           onClose={() => setIsCsOpen(false)}
+          onBookTravel={handleOpenTravel}
+          onBookRental={handleOpenRental}
+          onOpenTracker={() => setIsTrackerOpen(true)}
         />
 
         <MobileAppBottomNav
           currentPage={currentPage}
           onNavigateHome={() => handleNavigatePage('home')}
           onOpenRental={() => handleOpenRental()}
-          onOpenTravel={handleOpenTravel}
+          onOpenTravel={() => handleOpenTravel()}
           onOpenTracker={() => setIsTrackerOpen(true)}
         />
         <PWAInstallBanner />
@@ -360,11 +370,12 @@ export default function App() {
           currentPage={currentPage}
           onNavigatePage={handleNavigatePage}
           onOpenRental={() => handleOpenRental()}
-          onOpenTravel={handleOpenTravel}
+          onOpenTravel={() => handleOpenTravel()}
           onOpenTracker={() => setIsTrackerOpen(true)}
         />
         <main className="flex-1">
           <TravelBookingPage
+            prefill={travelPrefill}
             onBackHome={() => handleNavigatePage('home')}
             onOpenRental={() => handleOpenRental()}
             onOpenPaymentModal={(bNum) => setPaymentBookingNumber(bNum)}
@@ -374,7 +385,7 @@ export default function App() {
         <Footer
           onNavigatePage={handleNavigatePage}
           onOpenRental={() => handleOpenRental()}
-          onOpenTravel={handleOpenTravel}
+          onOpenTravel={() => handleOpenTravel()}
           onOpenCs={() => setIsCsOpen(true)}
         />
 
@@ -400,17 +411,20 @@ export default function App() {
           }}
         />
 
-        <CustomerServiceWidget
+        <EvRentAssistantWidget
           isOpen={isCsOpen}
           onToggle={() => setIsCsOpen((prev) => !prev)}
           onClose={() => setIsCsOpen(false)}
+          onBookTravel={handleOpenTravel}
+          onBookRental={handleOpenRental}
+          onOpenTracker={() => setIsTrackerOpen(true)}
         />
 
         <MobileAppBottomNav
           currentPage={currentPage}
           onNavigateHome={() => handleNavigatePage('home')}
           onOpenRental={() => handleOpenRental()}
-          onOpenTravel={handleOpenTravel}
+          onOpenTravel={() => handleOpenTravel()}
           onOpenTracker={() => setIsTrackerOpen(true)}
         />
         <PWAInstallBanner />
@@ -429,7 +443,7 @@ export default function App() {
           currentPage={currentPage}
           onNavigatePage={handleNavigatePage}
           onOpenRental={() => handleOpenRental()}
-          onOpenTravel={handleOpenTravel}
+          onOpenTravel={() => handleOpenTravel()}
           onOpenTracker={() => setIsTrackerOpen(true)}
         />
         <main className="flex-1">
@@ -442,7 +456,7 @@ export default function App() {
         <Footer
           onNavigatePage={handleNavigatePage}
           onOpenRental={() => handleOpenRental()}
-          onOpenTravel={handleOpenTravel}
+          onOpenTravel={() => handleOpenTravel()}
           onOpenCs={() => setIsCsOpen(true)}
         />
 
@@ -467,17 +481,20 @@ export default function App() {
           }}
         />
 
-        <CustomerServiceWidget
+        <EvRentAssistantWidget
           isOpen={isCsOpen}
           onToggle={() => setIsCsOpen((prev) => !prev)}
           onClose={() => setIsCsOpen(false)}
+          onBookTravel={handleOpenTravel}
+          onBookRental={handleOpenRental}
+          onOpenTracker={() => setIsTrackerOpen(true)}
         />
 
         <MobileAppBottomNav
           currentPage={currentPage}
           onNavigateHome={() => handleNavigatePage('home')}
           onOpenRental={() => handleOpenRental()}
-          onOpenTravel={handleOpenTravel}
+          onOpenTravel={() => handleOpenTravel()}
           onOpenTracker={() => setIsTrackerOpen(true)}
         />
         <PWAInstallBanner />
@@ -495,7 +512,7 @@ export default function App() {
         currentPage={currentPage}
         onNavigatePage={handleNavigatePage}
         onOpenRental={() => handleOpenRental()}
-        onOpenTravel={handleOpenTravel}
+        onOpenTravel={() => handleOpenTravel()}
         onOpenTracker={() => setIsTrackerOpen(true)}
       />
 
@@ -503,7 +520,7 @@ export default function App() {
         {/* SECTION 2 — HERO */}
         <Hero
           onOpenRental={() => handleOpenRental()}
-          onOpenTravel={handleOpenTravel}
+          onOpenTravel={() => handleOpenTravel()}
           onOpenCs={() => setIsCsOpen(true)}
         />
 
@@ -519,7 +536,7 @@ export default function App() {
         <ServicesAndPackages
           pricingList={pricingList}
           onOpenRental={prefill => handleOpenRental(prefill)}
-          onOpenTravel={handleOpenTravel}
+          onOpenTravel={() => handleOpenTravel()}
         />
 
         {/* SECTION 7 — ULASAN PELANGGAN (DI ATAS FOOTER) */}
@@ -530,7 +547,7 @@ export default function App() {
       <Footer
         onNavigatePage={handleNavigatePage}
         onOpenRental={() => handleOpenRental()}
-        onOpenTravel={handleOpenTravel}
+        onOpenTravel={() => handleOpenTravel()}
         onOpenCs={() => setIsCsOpen(true)}
       />
 
@@ -557,17 +574,20 @@ export default function App() {
         }}
       />
 
-      <CustomerServiceWidget
+      <EvRentAssistantWidget
         isOpen={isCsOpen}
         onToggle={() => setIsCsOpen((prev) => !prev)}
         onClose={() => setIsCsOpen(false)}
+        onBookTravel={handleOpenTravel}
+        onBookRental={handleOpenRental}
+        onOpenTracker={() => setIsTrackerOpen(true)}
       />
 
       <MobileAppBottomNav
         currentPage={currentPage}
         onNavigateHome={() => handleNavigatePage('home')}
         onOpenRental={() => handleOpenRental()}
-        onOpenTravel={handleOpenTravel}
+        onOpenTravel={() => handleOpenTravel()}
         onOpenTracker={() => setIsTrackerOpen(true)}
       />
       <PWAInstallBanner />

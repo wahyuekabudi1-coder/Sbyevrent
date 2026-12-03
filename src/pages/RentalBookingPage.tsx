@@ -31,7 +31,7 @@ import { LiveryStripe } from '../components/EvLiveryDecals';
 
 interface RentalBookingPageProps {
   pricingList: RentalPricingItem[];
-  prefill?: { model?: string; hours?: number; city?: string };
+  prefill?: { model?: string; hours?: number; city?: string; date?: string };
   onBackHome: () => void;
   onOpenPaymentModal: (bookingNumber: string) => void;
   onOpenTracker: (bookingNumber: string) => void;
@@ -55,7 +55,7 @@ export const RentalBookingPage: React.FC<RentalBookingPageProps> = ({
 
   // Tahap 1: Kota & Jadwal (Strictly Surabaya & Sidoarjo tanpa embel-embel)
   const [city, setCity] = useState<string>(prefill?.city || '');
-  const [date, setDate] = useState<string>('');
+  const [date, setDate] = useState<string>(prefill?.date || '');
   const [time, setTime] = useState<string>('08:00');
 
   // Tahap 2: Armada & Paket Durasi (Hanya VinFast VF e34)
