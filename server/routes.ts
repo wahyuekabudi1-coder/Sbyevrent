@@ -2371,6 +2371,89 @@ async function checkAdminAuth(req: Request, res: Response, next: NextFunction) {
 
 apiRouter.use('/admin', adminLimiter);
 
+function computeRentalEndDateWib(
+  bookingDate: string,
+  bookingTime?: string | null,
+  durationHours?: number | null
+): string {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(bookingDate || '').trim().slice(0, 10));
+  if (!dateMatch) return String(bookingDate || '');
+  const dur = Number(durationHours || 0);
+  if (!Number.isFinite(dur) || dur <= 0) return `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`;
+
+  const timeMatch = /^(\d{1,2}):(\d{2})/.exec(String(bookingTime || '08:00').trim());
+  const h = timeMatch ? Math.min(23, Math.max(0, Number(timeMatch[1]))) : 8;
+  const m = timeMatch ? Math.min(59, Math.max(0, Number(timeMatch[2]))) : 0;
+  const endTotalMins = h * 60 + m + dur * 60;
+  if (endTotalMins <= 24 * 60) {
+    return `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`;
+  }
+
+  const extraDays = Math.min(3650, Math.floor((endTotalMins - 1) / (24 * 60)));
+  const dt = new Date(
+    Date.UTC(Number(dateMatch[1]), Number(dateMatch[2]) - 1, Number(dateMatch[3]), 12, 0, 0)
+  );
+  dt.setUTCDate(dt.getUTCDate() + extraDays);
+  return dt.toISOString().split('T')[0];
+}
+
+function getBookingAttentionReasonWib(row: any): string | null {
+  const paymentStatus = String(row?.payment_status || 'pending').toLowerCase();
+  const bookingStatus = String(row?.booking_status || 'pending_payment').toLowerCase();
+  const driverStatus = String(row?.driver_status || 'waiting_confirmation').toLowerCase();
+  const serviceType = String(row?.service_type || 'rental').toLowerCase();
+
+  const isCancelled =
+    bookingStatus === 'cancelled' ||
+    paymentStatus === 'cancelled' ||
+    (paymentStatus === 'expired' && bookingStatus === 'cancelled');
+
+  if (isCancelled) return null;
+  if (paymentStatus === 'failed') return 'Pembayaran gagal di ArtoPay';
+  if (paymentStatus === 'waiting_verification') return 'Menunggu verifikasi pembayaran';
+  if (paymentStatus === 'expired') return 'Pembayaran kedaluwarsa (perlu tindak lanjut)';
+  if (driverStatus === 'unable') return 'Driver berhalangan — perlu penugasan ulang';
+  if (paymentStatus === 'paid' && bookingStatus === 'pending_payment') {
+    return 'Sudah lunas — perlu konfirmasi operasional';
+  }
+  if (
+    serviceType === 'rental' &&
+    paymentStatus === 'paid' &&
+    !row?.assigned_vehicle_id &&
+    bookingStatus !== 'completed'
+  ) {
+    return 'Rental lunas — unit kendaraan belum ditugaskan';
+  }
+  return null;
+}
+
+function formatAuditLogActivity(row: {
+  id: string;
+  actor: string;
+  action: string;
+  details: string | null;
+  created_at: string;
+}) {
+  let cleanDetails = String(row.details || '').trim();
+  if (row.action === 'PAYMENT_URL_VALIDATION_FAILED' && cleanDetails.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(cleanDetails);
+      const bn = typeof parsed?.bookingNumber === 'string' ? parsed.bookingNumber : '-';
+      const reason = typeof parsed?.reason === 'string' ? parsed.reason : 'Validasi URL gagal';
+      cleanDetails = `Validasi URL ArtoPay (${bn}): ${reason}`;
+    } catch {
+      cleanDetails = 'Validasi URL ArtoPay gagal';
+    }
+  }
+  return {
+    id: row.id,
+    actor: row.actor,
+    action: row.action,
+    details: cleanDetails,
+    created_at: row.created_at,
+  };
+}
+
 // Module 1: Dashboard Overview & ArtoPay Payment Metrics
 apiRouter.get('/admin/overview', checkAdminAuth, async (_req: Request, res: Response) => {
   await cleanExpiredBookings();
@@ -2378,38 +2461,50 @@ apiRouter.get('/admin/overview', checkAdminAuth, async (_req: Request, res: Resp
     const todayStr = getLocalDateString(0);
     const tomorrowStr = getLocalDateString(1);
 
-    const totalBookings = (
-      await dbAdapter.get<{ c: number }>(`SELECT count(*) as c FROM bookings`)
-    )?.c || 0;
-    const activeBookings = (
-      await dbAdapter.get<{ c: number }>(
-        `SELECT count(*) as c FROM bookings WHERE booking_status != 'cancelled' AND payment_status NOT IN ('expired', 'failed')`
-      )
-    )?.c || 0;
-    const todayBookings = (
-      await dbAdapter.get<{ c: number }>(
-        `SELECT count(*) as c FROM bookings WHERE booking_date = ? AND booking_status != 'cancelled'`,
-        [todayStr]
-      )
-    )?.c || 0;
-    const tomorrowBookings = (
-      await dbAdapter.get<{ c: number }>(
-        `SELECT count(*) as c FROM bookings WHERE booking_date = ? AND booking_status != 'cancelled'`,
-        [tomorrowStr]
-      )
-    )?.c || 0;
+    const bookingProjection = `
+      SELECT b.*,
+             v.model as vehicle_model_name,
+             v.plate_number as real_plate_number,
+             v.plate_number as plate_number,
+             COALESCE(v.driver_name, d.name) as assigned_driver_name,
+             COALESCE(v.driver_name, d.name) as driver_name,
+             COALESCE(v.driver_phone, d.phone) as driver_phone,
+             tb.origin_name as travel_origin_name,
+             tb.province_name as travel_province_name,
+             tb.city_name as travel_city_name,
+             tb.city_office_name as travel_city_office_name,
+             tb.trip_type as travel_trip_type,
+             tb.return_date as travel_return_date,
+             tb.return_time as travel_return_time,
+             tb.outbound_distance_km as travel_outbound_distance_km,
+             tb.outbound_duration_min as travel_outbound_duration_min,
+             tb.return_distance_km as travel_return_distance_km,
+             tb.return_duration_min as travel_return_duration_min,
+             tb.total_distance_km as travel_total_distance_km,
+             tb.total_duration_min as travel_total_duration_min
+      FROM bookings b
+      LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
+      LEFT JOIN drivers d ON b.assigned_driver_id = d.id
+      LEFT JOIN travel_bookings tb ON tb.booking_id = b.id
+    `;
 
-    const totalFleet = (
-      await dbAdapter.get<{ c: number }>(`SELECT count(*) as c FROM vehicles WHERE is_active = 1`)
-    )?.c || 0;
-    const maintenanceFleet = (
-      await dbAdapter.get<{ c: number }>(`SELECT count(*) as c FROM vehicles WHERE in_maintenance = 1`)
-    )?.c || 0;
-
-    // Payment Breakdown Metrics (Section 10)
-    const statusRows = await dbAdapter.all<{ payment_status: string; c: number }>(
-      `SELECT payment_status, count(*) as c FROM bookings GROUP BY payment_status`
+    const allBookingsForMetrics = await dbAdapter.all<any>(
+      `${bookingProjection}
+       ORDER BY b.created_at DESC
+       LIMIT 2000`
     );
+
+    const activeVehicles = await dbAdapter.all<any>(
+      `SELECT v.*,
+              COALESCE(v.driver_name, d.name, 'Driver Siaga') as driver_name,
+              COALESCE(v.driver_phone, d.phone, '-') as driver_phone
+       FROM vehicles v
+       LEFT JOIN drivers d ON v.dedicated_driver_id = d.id
+       WHERE v.is_active = 1
+       ORDER BY v.city ASC, v.code ASC`
+    );
+
+    const totalBookings = allBookingsForMetrics.length;
     const statusCounts: Record<string, number> = {
       pending: 0,
       waiting_verification: 0,
@@ -2418,35 +2513,165 @@ apiRouter.get('/admin/overview', checkAdminAuth, async (_req: Request, res: Resp
       expired: 0,
       cancelled: 0,
     };
-    for (const r of statusRows) {
-      statusCounts[r.payment_status] = Number(r.c || 0);
+
+    let activeBookings = 0;
+    let totalRevenue = 0;
+    let rentalRevenue = 0;
+    let taxiRevenue = 0;
+    let travelRevenue = 0;
+    let totalRentalBookings = 0;
+    let totalTravelBookings = 0;
+    let activeRentalBookings = 0;
+    let activeTravelBookings = 0;
+    let todayBookings = 0;
+    let todayRentalBookings = 0;
+    let todayTravelBookings = 0;
+    let tomorrowBookings = 0;
+
+    const rentedVehicleMap = new Map<string, any>();
+    const upcomingCandidates: Array<{ sortKey: string; row: any }> = [];
+    const attentionBookings: any[] = [];
+
+    for (const b of allBookingsForMetrics) {
+      const payStatus = String(b.payment_status || 'pending').toLowerCase();
+      const bStatus = String(b.booking_status || 'pending_payment').toLowerCase();
+      const svc = String(b.service_type || 'rental').toLowerCase();
+      const amount = Number(b.total_amount || 0);
+
+      if (payStatus in statusCounts) {
+        statusCounts[payStatus] += 1;
+      }
+
+      if (svc === 'rental') totalRentalBookings += 1;
+      if (svc === 'travel') totalTravelBookings += 1;
+
+      if (payStatus === 'paid') {
+        totalRevenue += amount;
+        if (svc === 'rental') rentalRevenue += amount;
+        else if (svc === 'taxi') taxiRevenue += amount;
+        else if (svc === 'travel') travelRevenue += amount;
+      }
+
+      const isCancelled = bStatus === 'cancelled' || payStatus === 'cancelled';
+      const isOperationalActive = !isCancelled && !['expired', 'failed'].includes(payStatus);
+
+      if (isOperationalActive) {
+        activeBookings += 1;
+        if (svc === 'rental') activeRentalBookings += 1;
+        if (svc === 'travel') activeTravelBookings += 1;
+      }
+
+      const endDate =
+        svc === 'rental'
+          ? computeRentalEndDateWib(b.booking_date, b.booking_time, b.duration_hours)
+          : String(b.booking_date || '');
+
+      const isRoundTripReturnToday =
+        svc === 'travel' &&
+        b.travel_trip_type === 'round_trip' &&
+        b.travel_return_date === todayStr;
+
+      const isScheduledToday =
+        isOperationalActive &&
+        (b.booking_date === todayStr ||
+          (svc === 'rental' && b.booking_date <= todayStr && endDate >= todayStr) ||
+          isRoundTripReturnToday);
+
+      if (isScheduledToday) {
+        todayBookings += 1;
+        if (svc === 'rental') todayRentalBookings += 1;
+        if (svc === 'travel') todayTravelBookings += 1;
+      }
+
+      const isScheduledTomorrow =
+        isOperationalActive &&
+        (b.booking_date === tomorrowStr ||
+          (svc === 'rental' && b.booking_date <= tomorrowStr && endDate >= tomorrowStr) ||
+          (svc === 'travel' &&
+            b.travel_trip_type === 'round_trip' &&
+            b.travel_return_date === tomorrowStr));
+
+      if (isScheduledTomorrow) {
+        tomorrowBookings += 1;
+      }
+
+      // Read-only live vehicle occupancy on todayStr (WIB) or active in_progress trip
+      if (
+        isOperationalActive &&
+        b.assigned_vehicle_id &&
+        bStatus !== 'completed' &&
+        (bStatus === 'in_progress' || (b.booking_date <= todayStr && endDate >= todayStr))
+      ) {
+        if (!rentedVehicleMap.has(b.assigned_vehicle_id)) {
+          rentedVehicleMap.set(b.assigned_vehicle_id, b);
+        }
+      }
+
+      // Upcoming schedule (>= todayStr WIB or currently running multi-day / returning PP)
+      if (isOperationalActive && bStatus !== 'completed') {
+        const hasUpcomingReturn =
+          svc === 'travel' &&
+          b.travel_trip_type === 'round_trip' &&
+          typeof b.travel_return_date === 'string' &&
+          b.travel_return_date >= todayStr;
+
+        if (endDate >= todayStr || hasUpcomingReturn) {
+          const effectiveDate =
+            b.booking_date >= todayStr
+              ? b.booking_date
+              : svc === 'rental' && endDate >= todayStr
+              ? todayStr
+              : b.travel_return_date || todayStr;
+          const sortTime = String(b.booking_time || '08:00').padStart(5, '0');
+          upcomingCandidates.push({
+            sortKey: `${effectiveDate}_${sortTime}_${b.booking_number}`,
+            row: b,
+          });
+        }
+      }
+
+      const attentionReason = getBookingAttentionReasonWib(b);
+      if (attentionReason) {
+        attentionBookings.push({ ...b, attention_reason: attentionReason });
+      }
     }
 
-    const totalRevenue = (
-      await dbAdapter.get<{ s: number }>(
-        `SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid'`
-      )
-    )?.s || 0;
-    const rentalRevenue = (
-      await dbAdapter.get<{ s: number }>(
-        `SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid' AND service_type = 'rental'`
-      )
-    )?.s || 0;
-    const taxiRevenue = (
-      await dbAdapter.get<{ s: number }>(
-        `SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid' AND service_type = 'taxi'`
-      )
-    )?.s || 0;
-    const travelRevenue = (
-      await dbAdapter.get<{ s: number }>(
-        `SELECT COALESCE(SUM(total_amount), 0) as s FROM bookings WHERE payment_status = 'paid' AND service_type = 'travel'`
-      )
-    )?.s || 0;
-    const travelBookingsCount = (
-      await dbAdapter.get<{ c: number }>(
-        `SELECT count(*) as c FROM bookings WHERE service_type = 'travel'`
-      )
-    )?.c || 0;
+    upcomingCandidates.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+    const upcomingBookings = upcomingCandidates.slice(0, 10).map((item) => item.row);
+    const recentBookings = allBookingsForMetrics.slice(0, 8);
+
+    // Read-only fleet summary (NEVER mutates vehicles table)
+    let maintenanceFleet = 0;
+    let rentedFleet = 0;
+    let availableFleetNow = 0;
+    const fleetUnits = activeVehicles.map((v) => {
+      const inMaint = Boolean(v.in_maintenance);
+      const activeBooking = rentedVehicleMap.get(v.id) || null;
+      let operationalStatus: 'available' | 'rented' | 'maintenance' = 'available';
+      if (inMaint) {
+        operationalStatus = 'maintenance';
+        maintenanceFleet += 1;
+      } else if (activeBooking) {
+        operationalStatus = 'rented';
+        rentedFleet += 1;
+      } else {
+        operationalStatus = 'available';
+        availableFleetNow += 1;
+      }
+      return {
+        id: v.id,
+        code: v.code,
+        model: v.model,
+        plate_number: v.plate_number,
+        city: v.city,
+        driver_name: v.driver_name,
+        operationalStatus,
+        currentBookingNumber: activeBooking?.booking_number || null,
+        currentCustomerName: activeBooking?.customer_name || null,
+      };
+    });
+
+    const totalFleet = activeVehicles.length;
 
     const tomorrowTrips = await dbAdapter.all(
       `SELECT b.id, b.booking_number, b.driver_status, b.customer_name, b.booking_time,
@@ -2454,7 +2679,7 @@ apiRouter.get('/admin/overview', checkAdminAuth, async (_req: Request, res: Resp
        FROM bookings b
        LEFT JOIN vehicles v ON b.assigned_vehicle_id = v.id
        LEFT JOIN drivers d ON b.assigned_driver_id = d.id
-       WHERE b.booking_date = ? AND b.payment_status = 'paid'`,
+       WHERE b.booking_date = ? AND b.payment_status = 'paid' AND b.booking_status != 'cancelled'`,
       [tomorrowStr]
     );
 
@@ -2465,6 +2690,20 @@ apiRouter.get('/admin/overview', checkAdminAuth, async (_req: Request, res: Resp
        ORDER BY received_at DESC
        LIMIT 15`
     );
+
+    const rawAuditRows = await dbAdapter.all<{
+      id: string;
+      actor: string;
+      action: string;
+      details: string | null;
+      created_at: string;
+    }>(
+      `SELECT id, actor, action, details, created_at
+       FROM audit_logs
+       ORDER BY created_at DESC
+       LIMIT 10`
+    );
+    const recentActivities = rawAuditRows.map(formatAuditLogActivity);
 
     const rawUrlDiagnosticRows = await dbAdapter.all<{
       id: string;
@@ -2506,28 +2745,54 @@ apiRouter.get('/admin/overview', checkAdminAuth, async (_req: Request, res: Resp
     res.json({
       success: true,
       stats: {
+        todayStr,
         totalBookings,
         activeBookings,
         todayBookings,
         tomorrowBookings,
         totalFleet,
+        rentedFleet,
         maintenanceFleet,
-        availableFleetNow: totalFleet - maintenanceFleet,
+        availableFleetNow,
         totalRevenue,
         rentalRevenue,
         taxiRevenue,
         travelRevenue,
-        travelBookingsCount,
+        travelBookingsCount: totalTravelBookings,
         tomorrowTrips,
+        operationalMetrics: {
+          todayStr,
+          todayBookings,
+          todayRentalBookings,
+          todayTravelBookings,
+          activeRentalBookings,
+          activeTravelBookings,
+          totalRentalBookings,
+          totalTravelBookings,
+          attentionCount: attentionBookings.length,
+        },
+        fleetMetrics: {
+          totalActive: totalFleet,
+          available: availableFleetNow,
+          rented: rentedFleet,
+          maintenance: maintenanceFleet,
+          units: fleetUnits,
+        },
         paymentMetrics: {
           totalTransactions: totalBookings,
           pending: statusCounts.pending + statusCounts.waiting_verification,
+          waitingPayment: statusCounts.pending,
+          waitingVerification: statusCounts.waiting_verification,
           paid: statusCounts.paid,
           failed: statusCounts.failed,
           expired: statusCounts.expired,
           cancelled: statusCounts.cancelled,
           verifiedRevenue: totalRevenue,
         },
+        recentBookings,
+        upcomingBookings,
+        attentionBookings: attentionBookings.slice(0, 12),
+        recentActivities,
         gatewayStatus: getArtoPayStatusSummary(),
         databaseMode: getDatabaseMode(),
         persistentDatabase: isPersistentDatabase(),
@@ -2744,12 +3009,14 @@ apiRouter.get('/admin/calendar', checkAdminAuth, async (req: Request, res: Respo
 // Module 5: Manajemen Booking & Pencarian
 apiRouter.get('/admin/bookings', checkAdminAuth, async (req: Request, res: Response) => {
   await cleanExpiredBookings();
-  const { search, status, paymentStatus, service, city } = req.query as {
+  const { search, status, paymentStatus, service, city, dateFrom, dateTo } = req.query as {
     search?: string;
     status?: string;
     paymentStatus?: string;
     service?: string;
     city?: string;
+    dateFrom?: string;
+    dateTo?: string;
   };
 
   try {
@@ -2808,7 +3075,28 @@ apiRouter.get('/admin/bookings', checkAdminAuth, async (req: Request, res: Respo
       params.push(city);
     }
 
-    query += ` ORDER BY b.created_at DESC LIMIT 150`;
+    const isDateRangeValid =
+      typeof dateFrom === 'string' &&
+      typeof dateTo === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(dateFrom) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(dateTo);
+
+    if (isDateRangeValid) {
+      query += ` AND (
+        b.booking_date BETWEEN ? AND ?
+        OR (
+          b.service_type = 'rental'
+          AND b.booking_date < ?
+          AND COALESCE(b.duration_hours, 0) > 0
+          AND date(b.booking_date, '+' || CAST(((COALESCE(b.duration_hours, 0) + 23) / 24 + 1) AS TEXT) || ' days') >= ?
+        )
+        OR (tb.return_date IS NOT NULL AND tb.return_date BETWEEN ? AND ?)
+      )`;
+      params.push(dateFrom, dateTo, dateFrom, dateFrom, dateFrom, dateTo);
+      query += ` ORDER BY b.booking_date ASC, b.booking_time ASC, b.created_at DESC LIMIT 1000`;
+    } else {
+      query += ` ORDER BY b.created_at DESC LIMIT 150`;
+    }
 
     const rows = await dbAdapter.all(query, params);
     res.json({ success: true, data: rows });

@@ -706,7 +706,15 @@ export const api = {
 
   async getAdminBookings(
     adminPin: string,
-    filters: { search?: string; status?: string; paymentStatus?: string; service?: string; city?: string }
+    filters: {
+      search?: string;
+      status?: string;
+      paymentStatus?: string;
+      service?: string;
+      city?: string;
+      dateFrom?: string;
+      dateTo?: string;
+    }
   ) {
     const cleanParams: Record<string, string> = {};
     for (const [k, v] of Object.entries(filters)) {

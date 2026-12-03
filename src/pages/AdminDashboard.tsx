@@ -4,7 +4,7 @@ import {
   ArrowLeft, RefreshCw, Download, CheckCircle2,
   Loader2, KeyRound, ExternalLink, Search,
   AlertCircle, ChevronRight, ChevronLeft, Bell, Trash2, Edit3,
-  UserCheck, Check, X, CreditCard, Database,
+  UserCheck, Check, X,
   MessageSquare, Star, XCircle, Compass, Menu, LogOut, HelpCircle
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -12,6 +12,10 @@ import { Logo } from '../components/Logo';
 import { AdminTravelManager } from '../components/AdminTravelManager';
 import { AdminFaqManager } from '../components/AdminFaqManager';
 import { AdminConfirmDialog } from '../components/AdminConfirmDialog';
+import { AdminUnifiedCalendar } from '../components/AdminUnifiedCalendar';
+import { AdminBookingDetailModal } from '../components/AdminBookingDetailModal';
+import { AdminOverviewHome } from '../components/AdminOverviewHome';
+import { getJakartaTodayParts, getMonthDateRange, toYmd } from '../lib/calendarAdapter';
 
 interface AdminDashboardProps {
   onBackHome: () => void;
@@ -67,13 +71,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
     notes: ''
   });
 
-  // Data Kalender Bulanan
-  const today = new Date();
-  const [calendarYear, setCalendarYear] = useState<number>(today.getFullYear());
-  const [calendarMonth, setCalendarMonth] = useState<number>(today.getMonth()); // 0-11
-  const [selectedCalendarDate, setSelectedCalendarDate] = useState<string>(
-    today.toISOString().split('T')[0]
-  );
+  // Data Kalender Bulanan Terpusat (Zona Waktu WIB / Asia/Jakarta)
+  const jakartaToday = useMemo(() => getJakartaTodayParts(), []);
+  const [calendarYear, setCalendarYear] = useState<number>(jakartaToday.year);
+  const [calendarMonth, setCalendarMonth] = useState<number>(jakartaToday.month); // 0-11
+  const [selectedCalendarDate, setSelectedCalendarDate] = useState<string>(jakartaToday.dateStr);
+  const [calendarBookings, setCalendarBookings] = useState<any[]>([]);
+  const [isLoadingCalendarBookings, setIsLoadingCalendarBookings] = useState(false);
+  const [calendarDetailBooking, setCalendarDetailBooking] = useState<any | null>(null);
 
   // Data Pemesanan
   const [bookings, setBookings] = useState<any[]>([]);
@@ -123,6 +128,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
     }
   };
 
+  const skipNextBookingsAutoLoadRef = useRef(false);
+
   useEffect(() => {
     if (isAuthenticated) {
       if (activeTab === 'analytics') {
@@ -132,14 +139,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
       }
       if (activeTab === 'vehicles') loadVehicles();
       if (activeTab === 'calendar') {
-        loadBookings();
-        loadVehicles();
+        loadCalendarBookings(calendarYear, calendarMonth);
       }
-      if (activeTab === 'bookings') loadBookings();
+      if (activeTab === 'bookings') {
+        if (skipNextBookingsAutoLoadRef.current) {
+          skipNextBookingsAutoLoadRef.current = false;
+        } else {
+          loadBookings();
+        }
+      }
       if (activeTab === 'reviews') loadReviews();
       if (activeTab === 'pricing') loadPricing();
     }
-  }, [isAuthenticated, activeTab]);
+  }, [isAuthenticated, activeTab, calendarYear, calendarMonth]);
 
   const showNotice = (type: 'success' | 'error', text: string) => {
     setActionNotice({ type, text });
@@ -177,20 +189,85 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
     }
   };
 
-  const loadBookings = async () => {
+  const loadBookings = async (overrideFilters?: {
+    search?: string;
+    service?: string;
+    city?: string;
+    paymentStatus?: string;
+  }) => {
     setIsLoadingBookings(true);
     try {
       const data = await api.getAdminBookings(adminPin, {
-        search: bookingSearch,
-        service: bookingFilterService,
-        city: bookingFilterCity,
-        paymentStatus: bookingFilterPaymentStatus,
+        search: overrideFilters?.search !== undefined ? overrideFilters.search : bookingSearch,
+        service: overrideFilters?.service !== undefined ? overrideFilters.service : bookingFilterService,
+        city: overrideFilters?.city !== undefined ? overrideFilters.city : bookingFilterCity,
+        paymentStatus:
+          overrideFilters?.paymentStatus !== undefined
+            ? overrideFilters.paymentStatus
+            : bookingFilterPaymentStatus,
       });
       setBookings(data);
     } catch (e) {
       console.error(e);
     } finally {
       setIsLoadingBookings(false);
+    }
+  };
+
+  const handleOpenBookingsByPayment = (paymentStatus: string) => {
+    skipNextBookingsAutoLoadRef.current = true;
+    setBookingSearch('');
+    setBookingFilterService('');
+    setBookingFilterCity('');
+    setBookingFilterPaymentStatus(paymentStatus);
+    setSelectedBookingDetail(null);
+    setActiveTab('bookings');
+    loadBookings({
+      search: '',
+      service: '',
+      city: '',
+      paymentStatus,
+    });
+  };
+
+  const loadCalendarBookings = async (targetYear = calendarYear, targetMonth = calendarMonth) => {
+    setIsLoadingCalendarBookings(true);
+    try {
+      const { monthStart, monthEnd } = getMonthDateRange(targetYear, targetMonth);
+      const data = await api.getAdminBookings(adminPin, {
+        dateFrom: monthStart,
+        dateTo: monthEnd,
+      });
+      setCalendarBookings(Array.isArray(data) ? data : []);
+    } catch (e: any) {
+      console.error(e);
+      showNotice('error', e?.message || 'Gagal memuat data Kalender Booking.');
+    } finally {
+      setIsLoadingCalendarBookings(false);
+    }
+  };
+
+  const handleDownloadInvoice = async (
+    bookingNumber: string,
+    mode: 'view' | 'download'
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const key = `${bookingNumber}:${mode}`;
+    setDownloadingInvoiceKey(key);
+    setActionNotice(null);
+    try {
+      await api.downloadAdminInvoicePdf(adminPin, bookingNumber, mode);
+      const successMsg = `Invoice PDF untuk ${bookingNumber} berhasil diunduh.`;
+      if (mode === 'download') {
+        showNotice('success', successMsg);
+        return { ok: true, message: successMsg };
+      }
+      return { ok: true };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Gagal memproses Invoice PDF.';
+      showNotice('error', errMsg);
+      return { ok: false, message: errMsg };
+    } finally {
+      setDownloadingInvoiceKey(null);
     }
   };
 
@@ -261,8 +338,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
       if (selectedBookingDetail?.id === booking.id) {
         setSelectedBookingDetail(null);
       }
-      await loadBookings();
-      await loadAnalytics();
+      if (calendarDetailBooking?.id === booking.id) {
+        setCalendarDetailBooking(null);
+      }
+      await Promise.all([
+        loadBookings(),
+        loadAnalytics(),
+        activeTab === 'calendar' ? loadCalendarBookings(calendarYear, calendarMonth) : Promise.resolve(),
+      ]);
     } catch (err: any) {
       showNotice('error', err.message || 'Gagal membatalkan booking.');
     } finally {
@@ -426,111 +509,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
     );
   }, [bookings]);
 
-  // Kalender Bulanan Helpers
-  const monthNames = [
-    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
-  ];
-
-  const handlePrevMonth = () => {
-    if (calendarMonth === 0) {
-      setCalendarMonth(11);
-      setCalendarYear(calendarYear - 1);
+  // Kalender Bulanan Helpers (WIB / Asia/Jakarta)
+  const handleChangeCalendarMonthYear = (nextYear: number, nextMonth: number) => {
+    setCalendarYear(nextYear);
+    setCalendarMonth(nextMonth);
+    const nowJakarta = getJakartaTodayParts();
+    if (nextYear === nowJakarta.year && nextMonth === nowJakarta.month) {
+      setSelectedCalendarDate(nowJakarta.dateStr);
     } else {
-      setCalendarMonth(calendarMonth - 1);
-    }
-  };
-
-  const handleNextMonth = () => {
-    if (calendarMonth === 11) {
-      setCalendarMonth(0);
-      setCalendarYear(calendarYear + 1);
-    } else {
-      setCalendarMonth(calendarMonth + 1);
+      setSelectedCalendarDate(toYmd(nextYear, nextMonth, 1));
     }
   };
 
   const handleJumpToday = () => {
-    const now = new Date();
-    setCalendarYear(now.getFullYear());
-    setCalendarMonth(now.getMonth());
-    setSelectedCalendarDate(now.toISOString().split('T')[0]);
+    const nowJakarta = getJakartaTodayParts();
+    setCalendarYear(nowJakarta.year);
+    setCalendarMonth(nowJakarta.month);
+    setSelectedCalendarDate(nowJakarta.dateStr);
   };
-
-  // Hitung matriks hari dalam bulan
-  const calendarDays = useMemo(() => {
-    const firstDayIndex = new Date(calendarYear, calendarMonth, 1).getDay(); // 0 = Sun
-    // Sesuaikan agar Senin = 0, Minggu = 6
-    const adjustedFirstDay = firstDayIndex === 0 ? 6 : firstDayIndex - 1;
-    const daysInMonth = new Date(calendarYear, calendarMonth + 1, 0).getDate();
-
-    // Map bookings berdasarkan tanggal format 'YYYY-MM-DD'
-    const dateMap: { [key: string]: any[] } = {};
-    for (const b of bookings) {
-      if (b.booking_date && b.booking_status !== 'cancelled') {
-        if (!dateMap[b.booking_date]) dateMap[b.booking_date] = [];
-        dateMap[b.booking_date].push(b);
-      }
-    }
-
-    const cells: Array<{
-      dateNumber: number;
-      dateStr: string;
-      isCurrentMonth: boolean;
-      isToday: boolean;
-      bookings: any[];
-      vfe34Count: number;
-      totalBooked: number;
-    }> = [];
-
-    // Slot kosong sebelum tanggal 1
-    for (let i = 0; i < adjustedFirstDay; i++) {
-      cells.push({
-        dateNumber: 0,
-        dateStr: '',
-        isCurrentMonth: false,
-        isToday: false,
-        bookings: [],
-        vfe34Count: 0,
-        totalBooked: 0
-      });
-    }
-
-    // Tanggal 1 sampai akhir bulan
-    for (let d = 1; d <= daysInMonth; d++) {
-      const mStr = String(calendarMonth + 1).padStart(2, '0');
-      const dStr = String(d).padStart(2, '0');
-      const dateStr = `${calendarYear}-${mStr}-${dStr}`;
-      const dayBookings = dateMap[dateStr] || [];
-
-      const vfe34Count = dayBookings.length;
-
-      const isToday = dateStr === today.toISOString().split('T')[0];
-
-      cells.push({
-        dateNumber: d,
-        dateStr,
-        isCurrentMonth: true,
-        isToday,
-        bookings: dayBookings,
-        vfe34Count,
-        totalBooked: dayBookings.length
-      });
-    }
-
-    return cells;
-  }, [calendarYear, calendarMonth, bookings]);
-
-  // Kapasitas harian aktual unit VinFast VF e34 aktif & tidak perawatan
-  const dailyCapacity = useMemo(() => {
-    const active = vehicles.filter(v => v.is_active !== 0 && !v.in_maintenance).length;
-    return active > 0 ? active : 2;
-  }, [vehicles]);
-
-  // Pesanan pada tanggal yang sedang dipilih di Kalender
-  const selectedDateBookings = useMemo(() => {
-    return bookings.filter(b => b.booking_date === selectedCalendarDate && b.booking_status !== 'cancelled');
-  }, [bookings, selectedCalendarDate]);
 
   const pendingReviewsCount = useMemo(
     () => reviewsList.filter(r => r.status === 'pending').length,
@@ -541,7 +537,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
   const navItems = [
     { id: 'analytics', label: 'Analitik', icon: TrendingUp },
     { id: 'vehicles', label: 'Mobil', icon: Car },
-    { id: 'calendar', label: 'Kalender', icon: Calendar },
+    { id: 'calendar', label: 'Kalender Booking', icon: Calendar },
     { id: 'bookings', label: 'Data Pemesanan', icon: FileText, badge: pendingBookings.length },
     { id: 'travel', label: 'Manajemen Travel', icon: Compass },
     { id: 'faqs', label: 'FAQ Chatbot', icon: HelpCircle },
@@ -857,375 +853,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
             </div>
           )}
           {/* ========================================================================= */}
-          {/* MENU 1: ANALITIK (MENGGANTIKAN OVERVIEW & LAPORAN) */}
+          {/* MENU 1: HALAMAN UTAMA DASHBOARD ADMIN (OPERASIONAL & ANALITIK)            */}
           {/* ========================================================================= */}
           {activeTab === 'analytics' && (
-            <div className="space-y-6 max-w-6xl">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
-                <div>
-                  <h1 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
-                    Analitik &amp; Performa Penjualan
-                  </h1>
-                  <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-                    Statistik pendapatan, performa per model mobil, dan distribusi kota operasional
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={loadAnalytics}
-                  disabled={isLoadingAnalytics}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-xs font-bold text-slate-700 hover:text-slate-900 transition-colors min-h-[38px] self-start sm:self-auto cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 text-brand-emerald ${isLoadingAnalytics ? 'animate-spin' : ''}`} />
-                  <span>Segarkan Analitik</span>
-                </button>
-              </div>
-
-              {stats && (
-                <>
-                  {/* KPI Strip Utama */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-                      <span className="type-caption font-semibold text-slate-600 block">
-                        Pendapatan Terverifikasi
-                      </span>
-                      <span className="font-display text-2xl font-extrabold text-brand-emerald mt-1 block num-tabular tracking-tight">
-                        Rp{(stats.paymentMetrics?.verifiedRevenue ?? stats.totalRevenue ?? 0).toLocaleString('id-ID')}
-                      </span>
-                      <div className="type-helper text-slate-600 mt-2.5 pt-2.5 border-t border-slate-100 flex flex-wrap justify-between gap-1 num-tabular">
-                        <span>Rental: Rp{(stats.rentalRevenue ?? 0).toLocaleString('id-ID')}</span>
-                        <span>Travel: Rp{(stats.travelRevenue ?? 0).toLocaleString('id-ID')}</span>
-                      </div>
-                    </div>
-
-                    <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-                      <span className="type-caption font-semibold text-slate-600 block">
-                        Total Transaksi &amp; Status
-                      </span>
-                      <span className="font-display text-2xl font-extrabold text-slate-900 mt-1 block num-tabular tracking-tight">
-                        {stats.paymentMetrics?.totalTransactions ?? stats.totalBookings ?? 0} Transaksi
-                      </span>
-                      <div className="type-helper text-slate-600 mt-2.5 pt-2.5 border-t border-slate-100 flex flex-wrap justify-between gap-1 num-tabular">
-                        <span className="text-emerald-700 font-semibold">
-                          Lunas: {stats.paymentMetrics?.paid ?? 0}
-                        </span>
-                        <span className="text-amber-700 font-semibold">
-                          Pending: {stats.paymentMetrics?.pending ?? 0}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-                      <span className="type-caption font-semibold text-slate-600 block">
-                        Gagal &amp; Kedaluwarsa
-                      </span>
-                      <span className="font-display text-2xl font-extrabold text-slate-900 mt-1 block num-tabular tracking-tight">
-                        {(stats.paymentMetrics?.failed ?? 0) + (stats.paymentMetrics?.expired ?? 0)} Transaksi
-                      </span>
-                      <div className="type-helper text-slate-600 mt-2.5 pt-2.5 border-t border-slate-100 flex justify-between num-tabular">
-                        <span className="text-rose-700 font-semibold">
-                          Failed: {stats.paymentMetrics?.failed ?? 0}
-                        </span>
-                        <span className="text-slate-600">
-                          Expired: {stats.paymentMetrics?.expired ?? 0}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs">
-                      <span className="type-caption font-semibold text-slate-600 block">
-                        Kesiapan Mobil Listrik
-                      </span>
-                      <span className="font-display text-2xl font-extrabold text-slate-900 mt-1 block num-tabular tracking-tight">
-                        {stats.totalFleet} Unit EV
-                      </span>
-                      <div className="type-helper text-slate-600 mt-2.5 pt-2.5 border-t border-slate-100 flex justify-between num-tabular">
-                        <span className="text-emerald-700 font-semibold">
-                          {stats.availableFleetNow} Siap Jalan
-                        </span>
-                        <span className="text-slate-300">·</span>
-                        <span className="text-amber-700 font-semibold">
-                          {stats.maintenanceFleet} Perawatan
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Ringkasan Status Pembayaran Detail */}
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                    <div className="p-3.5 rounded-xl bg-white border border-slate-200">
-                      <span className="text-xs font-medium text-slate-600 block">Total Transaksi</span>
-                      <strong className="font-display text-xl font-extrabold text-slate-900 num-tabular mt-0.5 block">
-                        {stats.paymentMetrics?.totalTransactions ?? 0}
-                      </strong>
-                    </div>
-                    <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200">
-                      <span className="text-xs font-semibold text-amber-800 block">Pending</span>
-                      <strong className="font-display text-xl font-extrabold text-amber-900 num-tabular mt-0.5 block">
-                        {stats.paymentMetrics?.pending ?? 0}
-                      </strong>
-                    </div>
-                    <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
-                      <span className="text-xs font-semibold text-emerald-800 block">Paid (Lunas)</span>
-                      <strong className="font-display text-xl font-extrabold text-emerald-900 num-tabular mt-0.5 block">
-                        {stats.paymentMetrics?.paid ?? 0}
-                      </strong>
-                    </div>
-                    <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200">
-                      <span className="text-xs font-semibold text-rose-800 block">Failed</span>
-                      <strong className="font-display text-xl font-extrabold text-rose-900 num-tabular mt-0.5 block">
-                        {stats.paymentMetrics?.failed ?? 0}
-                      </strong>
-                    </div>
-                    <div className="p-3.5 rounded-xl bg-slate-100/80 border border-slate-200">
-                      <span className="text-xs font-semibold text-slate-600 block">Expired</span>
-                      <strong className="font-display text-xl font-extrabold text-slate-800 num-tabular mt-0.5 block">
-                        {stats.paymentMetrics?.expired ?? 0}
-                      </strong>
-                    </div>
-                  </div>
-
-                  {/* Status Integrasi ArtoPay Payment Link & Audit Webhook */}
-                  <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs p-5 sm:p-6 space-y-4">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3.5 border-b border-slate-100 gap-2">
-                      <div>
-                        <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2">
-                          <CreditCard className="w-4 h-4 text-brand-emerald" />
-                          <span>Integrasi Otomatis ArtoPay Payment Link</span>
-                        </h2>
-                        <p className="type-body-sm text-slate-600 mt-0.5">
-                          Pembayaran diverifikasi otomatis melalui HMAC-SHA256 webhook ArtoPay tanpa upload bukti manual.
-                        </p>
-                      </div>
-                      <span
-                        className={`px-3 py-1 rounded-lg font-display text-xs font-bold border self-start sm:self-auto ${
-                          stats.gatewayStatus?.ready
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-amber-50 text-amber-900 border-amber-200'
-                        }`}
-                      >
-                        {stats.gatewayStatus?.ready
-                          ? `Aktif (${stats.gatewayStatus.env?.toUpperCase()})`
-                          : stats.gatewayStatus?.configError
-                          ? 'Konfigurasi Mode ArtoPay Tidak Cocok'
-                          : 'Kredensial Secret Key ArtoPay Belum Diisi'}
-                      </span>
-                    </div>
-
-                    {stats.gatewayStatus?.configError && (
-                      <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-start gap-2">
-                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                        <span>{stats.gatewayStatus.configError}</span>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                        <span className="text-slate-600 font-medium block">Mode &amp; Base URL ArtoPay</span>
-                        <strong className="font-display text-slate-900 block uppercase text-sm">
-                          {stats.gatewayStatus?.env || 'sandbox'}
-                        </strong>
-                        <span className="font-mono text-[11px] text-slate-600 break-all block">
-                          {stats.gatewayStatus?.baseUrl || 'https://api-sandbox.arto-pay.com'}
-                        </span>
-                        {stats.gatewayStatus?.secretKeySource && (
-                          <span className="font-mono text-[11px] text-emerald-700 font-semibold block">
-                            Key: {stats.gatewayStatus.secretKeySource}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                        <span className="text-slate-600 font-medium block">Webhook &amp; Return URL Resmi</span>
-                        <strong className="font-mono text-brand-emerald block text-xs">
-                          POST /api/webhooks/artopay
-                        </strong>
-                        <span className="font-mono text-[11px] text-brand-teal block break-all">
-                          Return: {stats.gatewayStatus?.recommendedReturnPath || '/payment/result'}
-                        </span>
-                        <span className="text-[11px] text-slate-600">
-                          Signature: HMAC-SHA256 (X-Signature)
-                        </span>
-                      </div>
-
-                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                        <span className="text-slate-600 font-medium flex items-center gap-1.5">
-                          <Database className="w-3.5 h-3.5 text-brand-teal" />
-                          <span>Penyimpanan Database</span>
-                        </span>
-                        <strong className="font-display text-slate-900 block text-sm">
-                          {stats.databaseMode === 'turso-libsql'
-                            ? 'Turso / LibSQL (Persisten)'
-                            : stats.databaseMode === 'local-sqlite'
-                            ? 'SQLite Lokal (./data/sjtrans.db)'
-                            : 'SQLite Sementara (/tmp)'}
-                        </strong>
-                        <span className="text-[11px] text-slate-600">
-                          {stats.persistentDatabase
-                            ? 'Data tersimpan permanen'
-                            : 'Isi TURSO_DATABASE_URL untuk Vercel'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Log Callback Webhook Terkini */}
-                    {Array.isArray(stats.recentCallbacks) && stats.recentCallbacks.length > 0 && (
-                      <div className="pt-2 space-y-2">
-                        <h3 className="font-display text-xs font-bold uppercase tracking-wider text-slate-700">
-                          Audit Log Callback Webhook Terkini
-                        </h3>
-
-                        {/* Mobile Card Stack */}
-                        <div className="md:hidden space-y-2">
-                          {stats.recentCallbacks.slice(0, 8).map((cb: any) => (
-                            <div key={cb.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-display font-bold text-slate-900 num-tabular truncate">
-                                  {cb.booking_number || '-'}
-                                </span>
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
-                                    cb.signature_valid
-                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                      : 'bg-rose-50 text-rose-800 border-rose-200'
-                                  }`}
-                                >
-                                  {cb.signature_valid ? 'VALID' : 'INVALID'}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 num-tabular">
-                                <span>{cb.event_status || '-'} · {cb.processing_status}</span>
-                                <span className="shrink-0">{cb.received_at ? new Date(cb.received_at).toLocaleDateString('id-ID') : '-'}</span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-
-                        {/* Desktop Table */}
-                        <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
-                          <table className="w-full text-left text-xs text-slate-700 min-w-[600px]">
-                            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
-                              <tr>
-                                <th className="p-2.5">Waktu</th>
-                                <th className="p-2.5">No. Booking</th>
-                                <th className="p-2.5">Status Event</th>
-                                <th className="p-2.5">Signature</th>
-                                <th className="p-2.5">Hasil Proses</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100 num-tabular bg-white">
-                              {stats.recentCallbacks.slice(0, 8).map((cb: any) => (
-                                <tr key={cb.id} className="hover:bg-slate-50">
-                                  <td className="p-2.5 text-slate-600">
-                                    {cb.received_at ? new Date(cb.received_at).toLocaleString('id-ID') : '-'}
-                                  </td>
-                                  <td className="p-2.5 font-display font-bold text-slate-900">
-                                    {cb.booking_number || '-'}
-                                  </td>
-                                  <td className="p-2.5 text-slate-700">{cb.event_status || '-'}</td>
-                                  <td className="p-2.5">
-                                    <span
-                                      className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                                        cb.signature_valid
-                                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                          : 'bg-rose-50 text-rose-800 border-rose-200'
-                                      }`}
-                                    >
-                                      {cb.signature_valid ? 'VALID' : 'INVALID'}
-                                    </span>
-                                  </td>
-                                  <td className="p-2.5 font-mono text-[11px] text-slate-700">
-                                    {cb.processing_status}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Diagnostik Validasi URL Pembayaran ArtoPay */}
-                    {Array.isArray(stats.paymentUrlDiagnostics) &&
-                      stats.paymentUrlDiagnostics.length > 0 && (
-                        <div className="pt-2 space-y-2">
-                          <h3 className="font-display text-xs font-bold uppercase tracking-wider text-amber-800 flex items-center gap-1.5">
-                            <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
-                            <span>Diagnostik Validasi URL Pembayaran ArtoPay</span>
-                          </h3>
-
-                          {/* Mobile Cards */}
-                          <div className="md:hidden space-y-2">
-                            {stats.paymentUrlDiagnostics.map((diag: any) => (
-                              <div key={diag.id} className="p-3 rounded-xl bg-amber-50/60 border border-amber-200 text-xs space-y-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="font-display font-bold text-slate-900">{diag.bookingNumber || '-'}</span>
-                                  <span className="px-2 py-0.5 rounded font-mono text-[10px] font-bold bg-rose-50 text-rose-800 border border-rose-200">
-                                    {diag.code}
-                                  </span>
-                                </div>
-                                <div className="text-[11px] text-slate-700 leading-relaxed">{diag.reason || '-'}</div>
-                                <div className="font-mono text-[10px] text-slate-500 break-all">
-                                  {diag.urlFieldName || '-'} · {diag.hostname || '-'}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-
-                          {/* Desktop Table */}
-                          <div className="hidden md:block overflow-x-auto rounded-xl border border-amber-200">
-                            <table className="w-full text-left text-xs text-slate-700 min-w-[680px]">
-                              <thead className="bg-amber-50/70 border-b border-amber-200 text-amber-900 font-bold">
-                                <tr>
-                                  <th className="p-2.5">Waktu &amp; Booking</th>
-                                  <th className="p-2.5">Kode</th>
-                                  <th className="p-2.5">Field URL</th>
-                                  <th className="p-2.5">Protocol</th>
-                                  <th className="p-2.5">Hostname</th>
-                                  <th className="p-2.5">Alasan Gagal Validasi</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-100 bg-white">
-                                {stats.paymentUrlDiagnostics.map((diag: any) => (
-                                  <tr key={diag.id} className="hover:bg-slate-50">
-                                    <td className="p-2.5 text-slate-600 num-tabular whitespace-nowrap">
-                                      <div>
-                                        {diag.createdAt
-                                          ? new Date(diag.createdAt).toLocaleString('id-ID')
-                                          : '-'}
-                                      </div>
-                                      <div className="font-display font-bold text-slate-900">
-                                        {diag.bookingNumber || '-'}
-                                      </div>
-                                    </td>
-                                    <td className="p-2.5">
-                                      <span className="px-2 py-0.5 rounded font-mono text-[10px] font-bold bg-rose-50 text-rose-800 border border-rose-200 whitespace-nowrap">
-                                        {diag.code}
-                                      </span>
-                                    </td>
-                                    <td className="p-2.5 font-mono text-[11px] text-slate-800">
-                                      {diag.urlFieldName || '-'}
-                                    </td>
-                                    <td className="p-2.5 font-mono text-[11px] text-amber-800">
-                                      {diag.protocol || '-'}
-                                    </td>
-                                    <td className="p-2.5 font-mono text-[11px] text-brand-teal">
-                                      {diag.hostname || '-'}
-                                    </td>
-                                    <td className="p-2.5 text-slate-700 leading-relaxed">
-                                      {diag.reason || '-'}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        </div>
-                      )}
-                  </div>
-                </>
-              )}
-            </div>
+            <AdminOverviewHome
+              stats={stats}
+              isLoading={isLoadingAnalytics}
+              onRefresh={() => {
+                loadAnalytics();
+                loadBookings();
+              }}
+              onOpenCalendar={() => {
+                setActiveTab('calendar');
+                setSelectedBookingDetail(null);
+              }}
+              onOpenVehicles={() => {
+                setActiveTab('vehicles');
+                setSelectedBookingDetail(null);
+              }}
+              onOpenBookingsByPayment={handleOpenBookingsByPayment}
+              onSelectBooking={(booking) => setCalendarDetailBooking(booking)}
+            />
           )}
 
           {/* ========================================================================= */}
@@ -1467,240 +1115,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
           )}
 
           {/* ========================================================================= */}
-          {/* MENU 3: KALENDER BOOKING (BULANAN + KUOTA UNIT VF e34 / HARI) */}
+          {/* MENU 3: UNIFIED BOOKING CALENDAR (RENTAL & TRAVEL TERPUSAT)              */}
           {/* ========================================================================= */}
           {activeTab === 'calendar' && (
-            <div className="space-y-6 max-w-6xl">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
-                <div>
-                  <h1 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
-                    Kalender Booking Bulanan
-                  </h1>
-                  <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-                    Kapasitas {dailyCapacity} mobil/hari. Terlihat tanggal mana yang laku dan yang sepi beserta kuota VinFast VF e34.
-                  </p>
-                </div>
-
-                {/* Kontrol Navigasi Bulan */}
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handlePrevMonth}
-                    className="p-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 cursor-pointer transition-colors"
-                    title="Bulan Sebelumnya"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-
-                  <span className="font-display font-bold text-sm text-slate-900 px-3 num-tabular">
-                    {monthNames[calendarMonth]} {calendarYear}
-                  </span>
-
-                  <button
-                    type="button"
-                    onClick={handleNextMonth}
-                    className="p-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 cursor-pointer transition-colors"
-                    title="Bulan Berikutnya"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleJumpToday}
-                    className="ml-2 px-3.5 py-2 rounded-xl bg-emerald-50 text-brand-emerald border border-emerald-200 hover:bg-emerald-100 font-display text-xs font-bold cursor-pointer transition-colors"
-                  >
-                    Hari Ini
-                  </button>
-                </div>
-              </div>
-
-              {/* Legenda Indikator */}
-              <div className="p-3.5 rounded-2xl bg-white border border-slate-200 flex flex-wrap items-center justify-between type-caption text-slate-600 gap-3 shadow-2xs">
-                <div className="flex flex-wrap items-center gap-4">
-                  <div className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-brand-teal" />
-                    <span className="font-medium text-slate-700">VinFast VF e34</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 num-tabular">
-                    <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                    <span className="font-medium text-slate-700">Penuh ({dailyCapacity}/{dailyCapacity} Unit)</span>
-                  </div>
-                </div>
-                <div className="num-tabular text-slate-600">
-                  Total Kapasitas:{' '}
-                  <strong className="font-display text-slate-900">{dailyCapacity} Unit EV Per Hari</strong>
-                </div>
-              </div>
-
-              {/* Grid Kalender Bulanan */}
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs p-2.5 sm:p-5">
-                {/* Header Hari (Ringkas di HP agar tidak pecah di 360px) */}
-                <div className="grid grid-cols-7 gap-1 sm:gap-2 text-center font-display text-[11px] sm:text-xs font-bold text-slate-600 pb-2 border-b border-slate-200">
-                  <span><span className="sm:hidden">Sen</span><span className="hidden sm:inline">Senin</span></span>
-                  <span><span className="sm:hidden">Sel</span><span className="hidden sm:inline">Selasa</span></span>
-                  <span><span className="sm:hidden">Rab</span><span className="hidden sm:inline">Rabu</span></span>
-                  <span><span className="sm:hidden">Kam</span><span className="hidden sm:inline">Kamis</span></span>
-                  <span><span className="sm:hidden">Jum</span><span className="hidden sm:inline">Jumat</span></span>
-                  <span className="text-amber-700"><span className="sm:hidden">Sab</span><span className="hidden sm:inline">Sabtu</span></span>
-                  <span className="text-rose-700"><span className="sm:hidden">Min</span><span className="hidden sm:inline">Minggu</span></span>
-                </div>
-
-                {/* Sel Tanggal */}
-                <div className="grid grid-cols-7 gap-1 sm:gap-2 pt-2">
-                  {calendarDays.map((cell, idx) => {
-                    if (!cell.isCurrentMonth) {
-                      return (
-                        <div
-                          key={idx}
-                          className="min-h-[60px] sm:min-h-[90px] rounded-xl bg-slate-50/70 border border-slate-100"
-                        />
-                      );
-                    }
-
-                    const isSelected = cell.dateStr === selectedCalendarDate;
-                    const isFullyBooked = cell.totalBooked >= dailyCapacity;
-
-                    return (
-                      <div
-                        key={idx}
-                        onClick={() => setSelectedCalendarDate(cell.dateStr)}
-                        className={`min-h-[60px] sm:min-h-[95px] p-1 sm:p-2 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-                          isSelected
-                            ? 'border-brand-emerald bg-emerald-50/70 ring-2 ring-brand-emerald/20'
-                            : cell.totalBooked > 0
-                            ? 'border-slate-300 bg-white hover:bg-slate-50'
-                            : 'border-slate-200 bg-white hover:bg-slate-50'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-0.5">
-                          <span
-                            className={`font-display text-[11px] sm:text-xs font-bold num-tabular ${
-                              cell.isToday
-                                ? 'w-5 h-5 rounded-full bg-brand-emerald text-white flex items-center justify-center font-extrabold'
-                                : isSelected
-                                ? 'text-brand-emerald font-extrabold'
-                                : 'text-slate-800'
-                            }`}
-                          >
-                            {cell.dateNumber}
-                          </span>
-
-                          {cell.totalBooked > 0 && (
-                            <span
-                              className={`font-display text-[9px] sm:text-[10px] font-bold num-tabular px-1 sm:px-1.5 py-0.5 rounded border ${
-                                isFullyBooked
-                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                  : 'bg-slate-100 text-slate-700 border-slate-200'
-                              }`}
-                            >
-                              {cell.totalBooked}/{dailyCapacity}
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Rincian Mobil Terisi */}
-                        <div className="space-y-1 mt-1">
-                          {cell.totalBooked === 0 ? (
-                            <span className="text-[9px] sm:text-[10px] text-slate-500 block truncate num-tabular">
-                              <span className="sm:hidden">{dailyCapacity} Free</span>
-                              <span className="hidden sm:inline">{dailyCapacity} Kosong</span>
-                            </span>
-                          ) : (
-                            <>
-                              {cell.vfe34Count > 0 && (
-                                <div className="text-[9px] sm:text-[10px] font-semibold text-brand-teal bg-brand-mint px-1 sm:px-1.5 py-0.5 rounded truncate border border-brand-teal/25 num-tabular">
-                                  e34: {cell.vfe34Count}
-                                </div>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Rincian Pemesanan Tanggal Terpilih di Kalender (Inline Bawah) */}
-              <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-100 gap-2">
-                  <div>
-                    <h2 className="font-display text-base font-bold text-slate-900 flex items-center gap-2 num-tabular">
-                      <Calendar className="w-4 h-4 text-brand-emerald" />
-                      <span>Rincian Tanggal: {selectedCalendarDate}</span>
-                    </h2>
-                    <p className="type-body-sm text-slate-600 mt-0.5 num-tabular">
-                      {selectedDateBookings.length} dari {dailyCapacity} unit mobil telah terpesan pada tanggal ini
-                    </p>
-                  </div>
-                  <div className="type-body-sm text-slate-700 num-tabular">
-                    Sisa Unit Tersedia:{' '}
-                    <strong className="font-display text-brand-emerald">
-                      {Math.max(0, dailyCapacity - selectedDateBookings.length)} Unit
-                    </strong>
-                  </div>
-                </div>
-
-                {selectedDateBookings.length === 0 ? (
-                  <div className="p-8 text-center type-body-sm text-slate-600 bg-slate-50 rounded-xl border border-slate-100">
-                    Belum ada penyewaan pada tanggal ini. Seluruh {dailyCapacity} armada VinFast VF e34 dalam posisi siap jalan.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {selectedDateBookings.map(b => (
-                      <div
-                        key={b.id}
-                        className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs"
-                      >
-                        <div className="flex justify-between items-start gap-2">
-                          <span className="font-display font-bold text-slate-900 num-tabular">
-                            {b.booking_number}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded font-sans text-[10px] font-semibold border ${
-                              b.booking_status === 'confirmed' || b.payment_status === 'paid'
-                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                : 'bg-amber-50 text-amber-900 border-amber-200'
-                            }`}
-                          >
-                            {b.booking_status === 'confirmed' ? 'Lunas / Terkonfirmasi' : 'Menunggu Konfirmasi'}
-                          </span>
-                        </div>
-                        <div>
-                          <strong className="font-display text-slate-900 block text-sm">
-                            {b.customer_name}
-                          </strong>
-                          <span className="type-caption text-brand-emerald font-semibold num-tabular">
-                            {b.customer_phone}
-                          </span>
-                        </div>
-                        <div className="text-slate-600 type-helper pt-1.5 border-t border-slate-200 num-tabular">
-                          <span>
-                            {b.vehicle_model} · Mulai {b.booking_time} WIB
-                          </span>
-                          <strong className="block font-display text-sm text-slate-900 mt-0.5">
-                            Rp{b.total_amount?.toLocaleString('id-ID')}
-                          </strong>
-                        </div>
-                        <div className="flex items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedBookingDetail(b);
-                              setActiveTab('bookings');
-                            }}
-                            className="font-display text-xs text-brand-emerald font-bold hover:underline cursor-pointer"
-                          >
-                            Buka Detail &amp; Dispatch →
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+            <AdminUnifiedCalendar
+              year={calendarYear}
+              month={calendarMonth}
+              selectedDate={selectedCalendarDate}
+              bookings={calendarBookings}
+              isLoading={isLoadingCalendarBookings}
+              onChangeMonthYear={handleChangeCalendarMonthYear}
+              onSelectDate={setSelectedCalendarDate}
+              onJumpToday={handleJumpToday}
+              onRefresh={() => loadCalendarBookings(calendarYear, calendarMonth)}
+              onSelectBooking={(booking) => setCalendarDetailBooking(booking)}
+            />
           )}
 
           {/* ========================================================================= */}
@@ -2068,13 +1497,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
                   <option value="" className="bg-white text-slate-900">Semua Status Bayar</option>
                   <option value="paid" className="bg-white text-slate-900">Lunas (Paid)</option>
                   <option value="pending" className="bg-white text-slate-900">Pending</option>
+                  <option value="waiting_verification" className="bg-white text-slate-900">Menunggu Verifikasi</option>
                   <option value="failed" className="bg-white text-slate-900">Failed</option>
                   <option value="expired" className="bg-white text-slate-900">Expired</option>
                   <option value="cancelled" className="bg-white text-slate-900">Cancelled</option>
                 </select>
                 <button
                   type="button"
-                  onClick={loadBookings}
+                  onClick={() => loadBookings()}
                   className="col-span-2 sm:col-span-1 h-11 px-5 bg-brand-emerald hover:bg-brand-emerald-hover text-white rounded-xl font-display font-bold flex items-center justify-center cursor-pointer transition-colors shadow-2xs"
                 >
                   Terapkan Filter
@@ -2882,6 +2312,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackHome }) =>
           </div>
         </div>
       )}
+
+      {/* Modal Detail Booking Lengkap dari Kalender Terpusat */}
+      <AdminBookingDetailModal
+        open={Boolean(calendarDetailBooking)}
+        booking={calendarDetailBooking}
+        adminPin={adminPin}
+        cancellingBookingId={cancellingBookingId}
+        downloadingInvoiceKey={downloadingInvoiceKey}
+        onClose={() => setCalendarDetailBooking(null)}
+        onRequestCancel={requestCancelBooking}
+        onDownloadInvoice={handleDownloadInvoice}
+        onNotify={showNotice}
+        onBookingUpdated={async (_msg, updatedFields) => {
+          if (calendarDetailBooking && updatedFields) {
+            setCalendarDetailBooking((prev: any) => (prev ? { ...prev, ...updatedFields } : null));
+          }
+          await Promise.all([
+            loadCalendarBookings(calendarYear, calendarMonth),
+            loadBookings(),
+            loadAnalytics(),
+          ]);
+        }}
+      />
 
       {/* Dialog Konfirmasi Hapus / Batalkan */}
       <AdminConfirmDialog
